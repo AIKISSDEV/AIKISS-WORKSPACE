@@ -1,0 +1,72 @@
+# alphabox by Milan Kazarka
+# Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
+# Architecture: AIKISS (https://aikiss.dev)
+
+roles:
+  default:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  anna:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  librarian:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  po:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  coder:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  qa:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  researcher:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+
+escalation_target:
+  provider: gemini
+  model: gemini-4-hydrogen
+  thinking: medium
+
+provider_presets:
+  gemini:
+    env_key: GEMINI_API_KEY
+    architect_model: gemini-4-hydrogen
+    coder_model: gemini-4-hydrogen
+  openai:
+    env_key: OPENAI_API_KEY
+    architect_model: gpt-6.1-sol
+    coder_model: gpt-6.1-sol
+  anthropic:
+    env_key: ANTHROPIC_API_KEY
+    architect_model: claude-sonnet-5-5
+    coder_model: claude-sonnet-5-5
+  llamacpp:
+    env_key: OPENAI_BASE_URL
+    architect_model: local-model
+    coder_model: local-model
+
+execution:
+  max_iterations: 25
+  max_unit_retries: 7
+  auto_escalate_attempt: 4
+  max_file_lines: 300
+  max_file_lines_grace: 35
+  max_class_lines: 250
+  surgical_patch_mode: true
+  request_timeout_sec: 180
+
+vault:
+  enabled: true
+  dir: vault
+  auto_archive_on_complete: true
+  max_shortlist_items: 8

@@ -1,0 +1,53 @@
+# alphabox by Milan Kazarka
+# Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
+# Architecture: AIKISS (https://aikiss.dev)
+
+roles:
+  default:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  anna:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  librarian:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  po:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  coder:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: low
+  qa:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+  researcher:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
+
+escalation_target:
+  provider: gemini
+  model: gemini-4-hydrogen
+  thinking: medium
+
+execution:
+  max_iterations: 25
+  max_unit_retries: 7
+  auto_escalate_attempt: 4
+  max_file_lines: 300
+  max_file_lines_grace: 35
+  max_class_lines: 250
+  surgical_patch_mode: true
+
+vault:
+  enabled: true
+  dir: vault
+  auto_archive_on_complete: true
+  max_shortlist_items: 8

@@ -1,0 +1,16 @@
+# Core runtime & CLI
+pyyaml>=6.0
+python-dotenv>=1.0.0
+pytest>=8.0.0
+requests>=2.31.0
+
+# LLM providers (keep only what you use, or install all)
+google-genai>=1.0.0
+openai>=1.50.0
+anthropic>=0.40.0
+
+# Data & scientific pipeline defaults (PLAYBOOK.md)
+polars>=1.0.0
+pyarrow>=17.0.0
+numpy>=1.26.0
+matplotlib>=3.9.0
