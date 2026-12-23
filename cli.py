@@ -14,7 +14,7 @@
 }
 </aikiss>
 """
-# alphabox by Milan Kazarka
+# AIKISS: WORKSPACE by Milan Kazarka
 # Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
 # Architecture: AIKISS (https://aikiss.dev)
 from __future__ import annotations
@@ -48,7 +48,7 @@ TESTS_DIR = ROOT / "tests"
 HANDOFF_DIR = ROOT / "handoff"
 HANDOFF_PATH = HANDOFF_DIR / "HANDOFF.md"
 PROJECTS_DIR = ROOT / "projects"
-PROJECT_STATE_PATH = ROOT / ".alphabox_projects.json"
+PROJECT_STATE_PATH = ROOT / ".aikiss_projects.json"
 
 PROJECT_DIRS = ("brief", "lib", "units", "tests", "data", "handoff")
 PROJECT_FILES = ("ARCH.md", "RESEARCH_LOG.md", "VAULT_SHORTLIST.md")
@@ -66,15 +66,6 @@ BLOCKED_PORT_ENV_VARS = (
     "SERVER_PORT",
     "GRADIO_SERVER_NAME",
 )
-
-DEFAULT_PROVIDER_PRESETS = {
-    "gemini": {"architect_model": "gemini-4-hydrogen", "coder_model": "gemini-4-hydrogen"},
-    "openai": {"architect_model": "gpt-6.1-sol", "coder_model": "gpt-6.1-sol"},
-    "anthropic": {"architect_model": "claude-sonnet-5-5", "coder_model": "claude-sonnet-5-5"},
-    "llamacpp": {"architect_model": "local-model", "coder_model": "local-model"},
-    "ollama": {"architect_model": "qwen2.5-coder:7b", "coder_model": "qwen2.5-coder:7b"},
-    "openrouter": {"architect_model": "openai/gpt-6.1-sol", "coder_model": "openai/gpt-6.1-sol"},
-}
 
 
 class C:
@@ -127,9 +118,9 @@ def bootstrap_env() -> None:
 
 bootstrap_env()
 
-import yaml
 import api
 import ast_context
+import config_loader
 import vault_tool
 
 
@@ -152,60 +143,31 @@ def _run_script(script_name: str, args: list[str] | None = None) -> int:
 
 
 def load_env_file() -> None:
-    if not ENV_PATH.exists():
-        return
-    for raw_line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            key = k.strip()
-            if key not in BLOCKED_PORT_ENV_VARS:
-                os.environ[key] = v.strip().strip('"').strip("'")
+    config_loader.load_env_file(ENV_PATH)
 
 
 def save_env_var(var_name: str, val: str) -> None:
+    clean_key = var_name.strip()
+    if not clean_key or clean_key in BLOCKED_PORT_ENV_VARS:
+        return
     clean_val = val.strip().strip('"').strip("'")
-    os.environ[var_name] = clean_val
+    os.environ[clean_key] = clean_val
     lines: list[str] = []
     if ENV_PATH.exists():
         lines = [
             ln for ln in ENV_PATH.read_text(encoding="utf-8").splitlines()
-            if not ln.strip().startswith(f"{var_name}=")
+            if not ln.strip().startswith(f"{clean_key}=")
         ]
-    lines.append(f'{var_name}="{clean_val}"')
+    lines.append(f'{clean_key}="{clean_val}"')
     ENV_PATH.write_text("\n".join(lines).strip() + "\n", encoding="utf-8")
 
 
 def load_config() -> dict:
-    if not CONFIG_PATH.exists():
-        return {
-            "roles": {
-                "default": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "anna": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "librarian": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "po": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "coder": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "qa": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "researcher": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-            },
-            "escalation_target": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-            "execution": {
-                "max_iterations": 25,
-                "max_unit_retries": 7,
-                "auto_escalate_attempt": 4,
-                "max_file_lines": 300,
-                "max_class_lines": 250,
-                "surgical_patch_mode": True,
-            },
-            "vault": {"enabled": True, "dir": "vault", "auto_archive_on_complete": True, "max_shortlist_items": 8},
-        }
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+    return config_loader.load_config(config_loader.DEFAULT_CONFIG_PATH)
 
 
 def save_config(cfg: dict) -> None:
-    with open(CONFIG_PATH, "w", encoding="utf-8") as f:
-        yaml.safe_dump(cfg, f, sort_keys=False)
+    config_loader.save_config(cfg, config_loader.DEFAULT_CONFIG_PATH)
 
 
 # ---------------------------------------------------------------------------
@@ -441,22 +403,23 @@ def _check_configured_providers(cfg: dict | None = None) -> tuple[bool, list[tup
     active_cfg = cfg if cfg is not None else load_config()
     roles = active_cfg.get("roles", {})
     active_providers: dict[str, str] = {}
-    for r_cfg in roles.values():
-        prov = r_cfg.get("provider", "gemini")
-        active_providers.setdefault(prov, r_cfg.get("model", ""))
+    for role_name in roles:
+        prov, mod, _, _ = config_loader.resolve_role_config(active_cfg, role_name)
+        active_providers.setdefault(prov, mod)
 
     statuses: list[tuple[str, str, bool, str]] = []
     all_ok = True
     for prov, mod in active_providers.items():
-        ok, msg = api.check_provider(prov, mod)
+        ok, msg = api.check_provider(prov, mod, active_cfg)
         statuses.append((prov, mod, ok, msg))
         if not ok:
             all_ok = False
     return all_ok, statuses
 
 
-def verify_active_providers(prompt_if_missing: bool = True) -> None:
-    _, statuses = _check_configured_providers()
+def verify_active_providers(prompt_if_missing: bool = True, cfg: dict | None = None) -> None:
+    active_cfg = cfg if cfg is not None else load_config()
+    _, statuses = _check_configured_providers(active_cfg)
     can_prompt = prompt_if_missing and sys.stdin.isatty()
     for prov, mod, ok, msg in statuses:
         if ok:
@@ -464,9 +427,27 @@ def verify_active_providers(prompt_if_missing: bool = True) -> None:
         else:
             print(f"  {C.YELLOW}⚠ {prov}{C.RESET} ({mod}) — {msg}", flush=True)
             if can_prompt:
-                target = "openai_compat" if prov == "llamacpp" else prov
-                if target in {"gemini", "openai", "anthropic", "openrouter", "openai_compat"}:
-                    configure_credentials(target)
+                rt = config_loader.resolve_provider_runtime(active_cfg, prov)
+                if rt["api_key_env"] or rt["base_url_env"]:
+                    configure_credentials(prov)
+
+
+def _resolve_provider_alias(cfg: dict, raw_name: str) -> str:
+    key = raw_name.strip().lower()
+    providers = cfg.get("providers") or {}
+    if key in providers:
+        return key
+    if key == "claude" and "anthropic" in providers:
+        return "anthropic"
+    if key == "openai_compat":
+        for p_name, p_cfg in providers.items():
+            if isinstance(p_cfg, dict) and str(p_cfg.get("dialect", "")).lower() == "openai_compat":
+                if not p_cfg.get("api_key_required", True):
+                    return p_name
+        for p_name, p_cfg in providers.items():
+            if isinstance(p_cfg, dict) and str(p_cfg.get("dialect", "")).lower() == "openai_compat":
+                return p_name
+    return key
 
 
 def configure_credentials(target_provider: str = "") -> None:
@@ -489,191 +470,231 @@ def configure_credentials(target_provider: str = "") -> None:
         print(f"  {C.YELLOW}Usage in non-interactive mode: key <VAR_NAME> <VALUE>{C.RESET}")
         return
 
-    prov = raw_arg.lower()
+    cfg = load_config()
+    providers = cfg.get("providers") or {}
+    prov = _resolve_provider_alias(cfg, raw_arg) if raw_arg else ""
+
     if not prov:
-        print(f"\n  {C.BOLD}Configure Provider Credentials:{C.RESET}")
-        print("    1. Gemini (GEMINI_API_KEY)")
-        print("    2. OpenAI (OPENAI_API_KEY)")
-        print("    3. Anthropic (ANTHROPIC_API_KEY)")
-        print("    4. Custom OpenAI-Compatible Endpoint (OPENAI_BASE_URL + optional key)")
-        choice = input("  Select [1-4, Enter=1]: ").strip() or "1"
-        prov = {"1": "gemini", "2": "openai", "3": "anthropic", "4": "openai_compat"}.get(choice, "gemini")
+        configurable: list[str] = []
+        print(f"\n  {C.BOLD}Configure Provider Credentials & Endpoints:{C.RESET}")
+        for p_name in providers:
+            rt = config_loader.resolve_provider_runtime(cfg, p_name)
+            if not rt["api_key_env"] and not rt["base_url_env"]:
+                continue
+            configurable.append(p_name)
+            details = ", ".join(x for x in (rt["api_key_env"], rt["base_url_env"]) if x)
+            print(f"    {len(configurable)}. {rt['label']} ({details})")
+        if not configurable:
+            print(f"  {C.YELLOW}No configurable providers defined in config.yaml.{C.RESET}")
+            return
+        choice = input(f"  Select [1-{len(configurable)}, Enter=1]: ").strip() or "1"
+        if choice.isdigit() and 1 <= int(choice) <= len(configurable):
+            prov = configurable[int(choice) - 1]
+        else:
+            prov = _resolve_provider_alias(cfg, choice)
 
-    if prov in {"openai_compat", "llamacpp"}:
-        cur_url = os.getenv("OPENAI_BASE_URL", "http://localhost:8080/v1")
-        url = input(f"  Base URL [{cur_url}]: ").strip() or cur_url
-        save_env_var("OPENAI_BASE_URL", url)
-        key = getpass.getpass("  API Key (hidden, Enter if local/none): ").strip()
-        if key:
-            save_env_var("OPENAI_API_KEY", key)
-        ok, msg = api.check_provider("openai_compat")
-        badge = f"{C.GREEN}✓ Connected{C.RESET}" if ok else f"{C.YELLOW}⚠ Check note{C.RESET}"
-        print(f"  {badge}: {msg}")
-        return
+    rt = config_loader.resolve_provider_runtime(cfg, prov)
 
-    env_map = {
-        "gemini": "GEMINI_API_KEY",
-        "openai": "OPENAI_API_KEY",
-        "openrouter": "OPENAI_API_KEY",
-        "anthropic": "ANTHROPIC_API_KEY",
-    }
-    var_name = env_map.get(prov, "GEMINI_API_KEY")
-    entered = getpass.getpass(f"  {C.BOLD}Paste {var_name}{C.RESET} (hidden, Enter to skip): ").strip()
-    if not entered:
-        print(f"  {C.YELLOW}⚠ Skipped {var_name}.{C.RESET}")
-        return
+    if rt["base_url_env"] and (not rt["api_key_required"] or rt["dialect"] in {"ollama", "openai_compat"}):
+        cur_url = rt["base_url"]
+        prompt_url = (
+            input(f"  {rt['base_url_env']} [{cur_url}]: ").strip()
+            if not rt["api_key_required"]
+            else input(f"  {rt['base_url_env']} override [{cur_url}] (Enter to keep): ").strip()
+        )
+        if prompt_url:
+            save_env_var(rt["base_url_env"], prompt_url)
 
-    save_env_var(var_name, entered)
-    ok, msg = api.check_provider(prov)
+    var_name = rt["api_key_env"]
+    if var_name:
+        if rt["api_key_required"]:
+            entered = getpass.getpass(f"  {C.BOLD}Paste {var_name}{C.RESET} (hidden, Enter to skip): ").strip()
+            if not entered:
+                print(f"  {C.YELLOW}⚠ Skipped {var_name}.{C.RESET}")
+                return
+            save_env_var(var_name, entered)
+        else:
+            entered = getpass.getpass("  API Key (hidden, Enter if local/none): ").strip()
+            if entered:
+                save_env_var(var_name, entered)
+
+    ok, msg = api.check_provider(rt["name"], cfg=cfg)
     if ok:
-        print(f"  {C.GREEN}✓ Saved {var_name} to .env{C.RESET} — {msg}")
+        print(f"  {C.GREEN}✓ Verified {rt['label']}{C.RESET} — {msg}")
     else:
-        print(f"  {C.RED}✗ Verification warning:{C.RESET} {msg}")
+        print(f"  {C.YELLOW}⚠ Check note ({rt['label']}):{C.RESET} {msg}")
 
 
 def _apply_single_provider(cfg: dict, prov: str, model_override: str = "") -> tuple[str, str]:
-    presets = cfg.get("provider_presets") or {}
-    preset = presets.get(prov) or DEFAULT_PROVIDER_PRESETS.get(prov) or DEFAULT_PROVIDER_PRESETS["gemini"]
+    rt = config_loader.resolve_provider_runtime(cfg, prov)
     override = model_override.strip()
-    arch_model = override or preset.get("architect_model", "gemini-4-hydrogen")
-    coder_model = override or preset.get("coder_model", arch_model)
+    arch_model = override or rt["architect_model"] or rt["default_model"]
+    coder_model = override or rt["coder_model"] or rt["default_model"]
+    if not arch_model or not coder_model:
+        raise ValueError(f"Provider '{prov}' has no default/architect/coder model in config.yaml.")
 
     roles = cfg.setdefault("roles", {})
-    for r in ("default", "anna", "librarian", "po", "coder", "qa", "researcher"):
+    role_names = list(dict.fromkeys([*roles.keys(), "default", "anna", "librarian", "po", "coder", "qa", "researcher"]))
+    for r in role_names:
         is_coder_tier = r in {"po", "coder", "librarian"}
         roles[r] = {
-            "provider": prov,
+            "provider": rt["name"],
             "model": coder_model if is_coder_tier else arch_model,
             "thinking": "low" if is_coder_tier else "high",
         }
-    cfg["escalation_target"] = {"provider": prov, "model": arch_model, "thinking": "medium"}
+    cfg["escalation_target"] = {"provider": rt["name"], "model": arch_model, "thinking": "medium"}
     save_config(cfg)
     return arch_model, coder_model
 
 
 def _interactive_provider_setup(cfg: dict, allow_skip: bool = False) -> None:
     roles = cfg.setdefault("roles", {})
-    presets = cfg.get("provider_presets") or {}
+    providers = list((cfg.get("providers") or {}).keys())
+    has_hybrid = isinstance(cfg.get("hybrid_defaults"), dict) and bool(cfg.get("hybrid_defaults"))
 
+    menu_entries: list[str] = []
     print(f"\n  {C.BOLD}Which LLM provider do you want to use?{C.RESET}")
-    print("    1. Gemini Cloud (GEMINI_API_KEY)")
-    print("    2. OpenAI (OPENAI_API_KEY)")
-    print("    3. Anthropic Claude (ANTHROPIC_API_KEY)")
-    print("    4. OpenRouter (OPENAI_API_KEY)")
-    print("    5. Local Ollama (offline)")
-    print("    6. Hybrid (Local Ollama coder + Cloud Gemini architect)")
-    print("    7. Local vLLM / llama.cpp server (OPENAI_BASE_URL)")
+    for p_name in providers:
+        rt = config_loader.resolve_provider_runtime(cfg, p_name)
+        menu_entries.append(p_name)
+        hint_env = rt["api_key_env"] or rt["base_url_env"] or "local"
+        print(f"    {len(menu_entries)}. {rt['label']} ({hint_env})")
+    if has_hybrid:
+        hyb = config_loader.get_hybrid_defaults(cfg)
+        menu_entries.append("hybrid")
+        print(
+            f"    {len(menu_entries)}. Hybrid ({hyb['coder_provider']}:{hyb['coder_model']} coder + "
+            f"{hyb['architect_provider']}:{hyb['architect_model']} architect)"
+        )
+
+    max_idx = len(menu_entries)
     if allow_skip:
         print("    0. Skip for now (go to CLI prompt)")
-        choice = input("  Select provider [1-7, 0=skip, Enter=1]: ").strip() or "1"
+        choice = input(f"  Select provider [1-{max_idx}, 0=skip, Enter=1]: ").strip() or "1"
         if choice == "0":
             return
     else:
-        choice = input("  Select provider [1-7, Enter to cancel]: ").strip()
+        choice = input(f"  Select provider [1-{max_idx}, Enter to cancel]: ").strip()
         if not choice:
             return
 
-    if choice == "6":
-        ollama_models = api.list_available_models("ollama")
-        hint = f" (detected: {', '.join(ollama_models[:4])})" if ollama_models else ""
-        slm = input(f"  Local Ollama model for PO/Coder/Librarian [qwen2.5-coder:7b]{hint}: ").strip() or "qwen2.5-coder:7b"
-        cloud_default = (presets.get("gemini") or DEFAULT_PROVIDER_PRESETS["gemini"])["architect_model"]
-        cloud = input(f"  Cloud Gemini model for Anna/QA [{cloud_default}]: ").strip() or cloud_default
+    if choice.isdigit() and 1 <= int(choice) <= max_idx:
+        selected = menu_entries[int(choice) - 1]
+    else:
+        selected = _resolve_provider_alias(cfg, choice)
+
+    if selected == "hybrid" and has_hybrid:
+        hyb = config_loader.get_hybrid_defaults(cfg)
+        coder_prov = hyb["coder_provider"]
+        arch_prov = hyb["architect_provider"]
+        esc_prov = hyb["escalation_provider"]
+        local_models = api.list_available_models(coder_prov, cfg)
+        hint = f" (detected: {', '.join(local_models[:4])})" if local_models else ""
+        slm = (
+            input(f"  Local {coder_prov} model for PO/Coder/Librarian [{hyb['coder_model']}]{hint}: ").strip()
+            or hyb["coder_model"]
+        )
+        cloud = (
+            input(f"  Cloud {arch_prov} model for Anna/QA [{hyb['architect_model']}]: ").strip()
+            or hyb["architect_model"]
+        )
         for r in ("anna", "qa", "researcher", "default"):
-            roles[r] = {"provider": "gemini", "model": cloud, "thinking": "high"}
+            roles[r] = {"provider": arch_prov, "model": cloud, "thinking": hyb["architect_thinking"]}
         for r in ("po", "coder", "librarian"):
-            roles[r] = {"provider": "ollama", "model": slm, "thinking": "low"}
-        cfg["escalation_target"] = {"provider": "gemini", "model": cloud, "thinking": "high"}
+            roles[r] = {"provider": coder_prov, "model": slm, "thinking": hyb["coder_thinking"]}
+        cfg["escalation_target"] = {
+            "provider": esc_prov,
+            "model": cloud,
+            "thinking": hyb["escalation_thinking"],
+        }
         save_config(cfg)
         print(f"  {C.GREEN}✓ Configured Hybrid ({slm} + {cloud}).{C.RESET}")
-        verify_active_providers(prompt_if_missing=True)
+        verify_active_providers(prompt_if_missing=True, cfg=cfg)
         return
 
-    prov_map = {
-        "1": "gemini",
-        "2": "openai",
-        "3": "anthropic",
-        "4": "openrouter",
-        "5": "ollama",
-        "7": "llamacpp",
-    }
-    prov = prov_map.get(choice)
-    if not prov:
+    if selected not in (cfg.get("providers") or {}):
         print("  Invalid choice.")
         return
 
-    preset = presets.get(prov) or DEFAULT_PROVIDER_PRESETS[prov]
-    default_mod = preset["architect_model"]
-    discovered = api.list_available_models(prov)
+    rt = config_loader.resolve_provider_runtime(cfg, selected)
+    default_mod = rt["architect_model"] or rt["default_model"]
+    discovered = api.list_available_models(selected, cfg)
     if discovered:
         print(f"  {C.DIM}Available models: {', '.join(discovered[:8])}{C.RESET}")
         default_mod = discovered[0]
 
-    if allow_skip and prov in {"gemini", "openai", "anthropic", "openrouter"}:
-        arch_mod, coder_mod = _apply_single_provider(cfg, prov, "")
+    if allow_skip and rt["api_key_required"]:
+        arch_mod, coder_mod = _apply_single_provider(cfg, selected, "")
     else:
         selected_mod = input(f"  Model name [{default_mod}]: ").strip() or default_mod
-        arch_mod, coder_mod = _apply_single_provider(cfg, prov, selected_mod)
+        arch_mod, coder_mod = _apply_single_provider(cfg, selected, selected_mod)
 
     label = arch_mod if arch_mod == coder_mod else f"architect={arch_mod}, coder={coder_mod}"
-    print(f"  {C.GREEN}✓ Active LLM routing set to {prov} ({label}).{C.RESET}")
-    verify_active_providers(prompt_if_missing=True)
+    print(f"  {C.GREEN}✓ Active LLM routing set to {selected} ({label}).{C.RESET}")
+    verify_active_providers(prompt_if_missing=True, cfg=cfg)
 
 
-def handle_model_switch(arg: str = "") -> None:
-    cfg = load_config()
-    roles = cfg.setdefault("roles", {})
-    anna = roles.get("anna", {"provider": "gemini", "model": "gemini-4-hydrogen"})
-    coder = roles.get("coder", anna)
+def handle_model_switch(arg: str = "", cfg: dict | None = None) -> dict:
+    active_cfg = cfg if cfg is not None else load_config()
+    roles = active_cfg.setdefault("roles", {})
+    anna_prov, anna_mod, _, _ = config_loader.resolve_role_config(active_cfg, "anna")
+    coder_prov, coder_mod, _, _ = config_loader.resolve_role_config(active_cfg, "coder")
+    providers = active_cfg.get("providers") or {}
+    has_hybrid = isinstance(active_cfg.get("hybrid_defaults"), dict) and bool(active_cfg.get("hybrid_defaults"))
 
     tokens = arg.strip().split()
     if tokens:
-        aliases = {
-            "gemini": "gemini",
-            "openai": "openai",
-            "anthropic": "anthropic",
-            "claude": "anthropic",
-            "llamacpp": "llamacpp",
-            "openai_compat": "llamacpp",
-            "ollama": "ollama",
-            "openrouter": "openrouter",
-            "hybrid": "hybrid",
-        }
-        prov = aliases.get(tokens[0].lower())
-        if not prov:
-            valid = "gemini | openai | anthropic | llamacpp | ollama | openrouter | hybrid"
-            print(f"  {C.YELLOW}Unknown provider '{tokens[0]}'. Use: {valid}{C.RESET}")
-            return
-
-        if prov == "hybrid":
-            slm = tokens[1] if len(tokens) > 1 else "qwen2.5-coder:7b"
-            cloud = tokens[2] if len(tokens) > 2 else "gemini-4-hydrogen"
+        raw_target = tokens[0].lower()
+        if raw_target == "hybrid" and has_hybrid:
+            hyb = config_loader.get_hybrid_defaults(active_cfg)
+            slm = tokens[1] if len(tokens) > 1 else hyb["coder_model"]
+            cloud = tokens[2] if len(tokens) > 2 else hyb["architect_model"]
             for r in ("anna", "qa", "researcher", "default"):
-                roles[r] = {"provider": "gemini", "model": cloud, "thinking": "high"}
+                roles[r] = {
+                    "provider": hyb["architect_provider"],
+                    "model": cloud,
+                    "thinking": hyb["architect_thinking"],
+                }
             for r in ("po", "coder", "librarian"):
-                roles[r] = {"provider": "ollama", "model": slm, "thinking": "low"}
-            cfg["escalation_target"] = {"provider": "gemini", "model": cloud, "thinking": "high"}
-            save_config(cfg)
+                roles[r] = {
+                    "provider": hyb["coder_provider"],
+                    "model": slm,
+                    "thinking": hyb["coder_thinking"],
+                }
+            active_cfg["escalation_target"] = {
+                "provider": hyb["escalation_provider"],
+                "model": cloud,
+                "thinking": hyb["escalation_thinking"],
+            }
+            save_config(active_cfg)
             print(f"  {C.GREEN}✓ Switched config.yaml to Hybrid (coder={slm}, architect={cloud}).{C.RESET}")
-            verify_active_providers(prompt_if_missing=sys.stdin.isatty())
-            return
+            verify_active_providers(prompt_if_missing=sys.stdin.isatty(), cfg=active_cfg)
+            return active_cfg
+
+        prov = _resolve_provider_alias(active_cfg, raw_target)
+        if prov not in providers:
+            valid_list = [*providers.keys(), *(["hybrid"] if has_hybrid else [])]
+            print(f"  {C.YELLOW}Unknown provider '{tokens[0]}'. Use: {' | '.join(valid_list)}{C.RESET}")
+            return active_cfg
 
         model_override = " ".join(tokens[1:]).strip()
-        arch_mod, coder_mod = _apply_single_provider(cfg, prov, model_override)
-        label = arch_mod if arch_mod == coder_mod else f"architect={arch_mod}, coder={coder_mod}"
+        arch_m, coder_m = _apply_single_provider(active_cfg, prov, model_override)
+        label = arch_m if arch_m == coder_m else f"architect={arch_m}, coder={coder_m}"
         print(f"  {C.GREEN}✓ Switched roles in config.yaml to {prov} ({label}).{C.RESET}")
-        verify_active_providers(prompt_if_missing=sys.stdin.isatty())
-        return
+        verify_active_providers(prompt_if_missing=sys.stdin.isatty(), cfg=active_cfg)
+        return active_cfg
 
     print(f"\n  {C.BOLD}Current Model Routing (config.yaml):{C.RESET}")
-    print(f"    • Architect / QA / Researcher : {C.CYAN}{anna.get('provider')}:{anna.get('model')}{C.RESET}")
-    print(f"    • Coder / PO / Librarian      : {C.CYAN}{coder.get('provider')}:{coder.get('model')}{C.RESET}")
+    print(f"    • Architect / QA / Researcher : {C.CYAN}{anna_prov}:{anna_mod}{C.RESET}")
+    print(f"    • Coder / PO / Librarian      : {C.CYAN}{coder_prov}:{coder_mod}{C.RESET}")
 
     if not sys.stdin.isatty():
-        print(f"  {C.DIM}Usage: model <gemini|openai|anthropic|llamacpp|ollama|openrouter|hybrid> [model_name]{C.RESET}")
-        return
+        valid_list = [*providers.keys(), *(["hybrid"] if has_hybrid else [])]
+        print(f"  {C.DIM}Usage: model <{'|'.join(valid_list)}> [model_name]{C.RESET}")
+        return active_cfg
 
-    _interactive_provider_setup(cfg, allow_skip=False)
+    _interactive_provider_setup(active_cfg, allow_skip=False)
+    return active_cfg
 
 
 def inspect_brief_datasets() -> str:
@@ -753,9 +774,7 @@ def draft_goal_markdown(plain_request: str) -> str:
     max_file_lines = int(exec_cfg.get("max_file_lines", 300))
     max_class_lines = int(exec_cfg.get("max_class_lines", 250))
 
-    anna_cfg = cfg.get("roles", {}).get("anna", {"provider": "gemini", "model": "gemini-4-hydrogen"})
-    provider = anna_cfg.get("provider", "gemini")
-    model = anna_cfg.get("model", "gemini-4-hydrogen")
+    provider, model, thinking, _ = config_loader.resolve_role_config(cfg, "anna")
 
     print(f"  {C.DIM}→ Inspecting brief/ datasets & vault capabilities...{C.RESET}", flush=True)
     data_context = inspect_brief_datasets()
@@ -763,7 +782,7 @@ def draft_goal_markdown(plain_request: str) -> str:
     vault_tree = _read_vault_tree_context(cfg)
 
     system_prompt = (
-        "You are ANNA, principal systems architect for alphabox (AIKISS v2 runtime).\n"
+        "You are ANNA, principal systems architect for AIKISS: WORKSPACE (AIKISS v2 runtime).\n"
         "Rewrite the user's plain-text goal into a crisp, unambiguous `brief/goal.md` specification.\n"
         f"Keep AIKISS modularity in mind: shared typed classes/functions belong in `lib/` and atomic CLI pipeline stages in `units/` "
         f"(strict budgets: <= {max_file_lines} lines/file, <= {max_class_lines} lines/class).\n"
@@ -783,7 +802,7 @@ def draft_goal_markdown(plain_request: str) -> str:
     )
 
     print(f"  {C.DIM}→ Drafting specification via {provider}:{model}...{C.RESET}", flush=True)
-    md, _ = api.call_model(provider, model, system_prompt, user_prompt, thinking="high", timeout_s=60)
+    md, _ = api.call_model(provider, model, system_prompt, user_prompt, thinking=thinking, timeout_s=60, cfg=cfg)
     md = re.sub(r"^```(?:markdown|md)?\n|\n```$", "", md.strip()).strip()
     return md + "\n"
 
@@ -796,9 +815,7 @@ def draft_continuation_plan(additions: str) -> tuple[str, str]:
     max_file_lines = int(exec_cfg.get("max_file_lines", 300))
     max_class_lines = int(exec_cfg.get("max_class_lines", 250))
 
-    anna_cfg = cfg.get("roles", {}).get("anna", {"provider": "gemini", "model": "gemini-4-hydrogen"})
-    provider = anna_cfg.get("provider", "gemini")
-    model = anna_cfg.get("model", "gemini-4-hydrogen")
+    provider, model, thinking, _ = config_loader.resolve_role_config(cfg, "anna")
 
     data_context = inspect_brief_datasets()
     existing_goal = GOAL_PATH.read_text(encoding="utf-8") if GOAL_PATH.exists() else "(none)"
@@ -820,7 +837,7 @@ def draft_continuation_plan(additions: str) -> tuple[str, str]:
     ] if HANDOFF_DIR.exists() else []
 
     system_prompt = (
-        "You are ANNA, principal systems architect for alphabox (AIKISS v2 runtime).\n"
+        "You are ANNA, principal systems architect for AIKISS: WORKSPACE (AIKISS v2 runtime).\n"
         "The user wants to CONTINUE an existing workspace with new additions/extensions, taking into account "
         "the current `brief/goal.md`, `ARCH.md`, `lib/` components, generated `data/` artifacts, `handoff/HANDOFF.md` results, and `vault/TREE.md`.\n"
         "Follow PRIMER.md conventions strictly.\n\n"
@@ -850,7 +867,7 @@ def draft_continuation_plan(additions: str) -> tuple[str, str]:
     )
 
     print(f"  {C.DIM}→ Analyzing existing ARCH.md, lib/, data/, handoff/, and vault/ via {provider}:{model}...{C.RESET}", flush=True)
-    raw_resp, _ = api.call_model(provider, model, system_prompt, user_prompt, thinking="high", timeout_s=90)
+    raw_resp, _ = api.call_model(provider, model, system_prompt, user_prompt, thinking=thinking, timeout_s=90, cfg=cfg)
 
     m_goal = re.search(r"```file:brief/goal\.md\n(.*?)```", raw_resp, re.DOTALL)
     m_arch = re.search(r"```file:ARCH\.md\n(.*?)```", raw_resp, re.DOTALL)
@@ -1079,11 +1096,10 @@ def handle_continue(inline_text: str = "") -> None:
 def show_status() -> None:
     load_env_file()
     cfg = load_config()
-    roles = cfg.get("roles", {})
     exec_cfg = cfg.get("execution", {})
-    anna = roles.get("anna", {})
-    coder = roles.get("coder", {})
-    librarian = roles.get("librarian", coder)
+    anna_prov, anna_mod, _, _ = config_loader.resolve_role_config(cfg, "anna")
+    coder_prov, coder_mod, _, _ = config_loader.resolve_role_config(cfg, "coder")
+    lib_prov, lib_mod, _, _ = config_loader.resolve_role_config(cfg, "librarian")
     vault_dir = get_vault_dir(cfg)
     bundles_dir = vault_dir / "bundles"
     index_path = vault_dir / "INDEX.jsonl"
@@ -1096,9 +1112,9 @@ def show_status() -> None:
     print(f"\n  {C.BOLD}Workspace & Routing Status:{C.RESET}")
     print(f"  - Active Project: {active_id}")
     print(
-        f"  - Active LLMs   : architect={anna.get('provider')}:{anna.get('model')} | "
-        f"coder={coder.get('provider')}:{coder.get('model')} | "
-        f"librarian={librarian.get('provider')}:{librarian.get('model')}"
+        f"  - Active LLMs   : architect={anna_prov}:{anna_mod} | "
+        f"coder={coder_prov}:{coder_mod} | "
+        f"librarian={lib_prov}:{lib_mod}"
     )
     print(
         f"  - AST Guardrails: file_limit={exec_cfg.get('max_file_lines', 300)}L | "
@@ -1126,18 +1142,52 @@ def print_menu() -> None:
     print(f"    {C.CYAN}projects{C.RESET}           — List saved projects in ./projects/ and their status (finished / in_progress)")
     print(f"    {C.CYAN}vault{C.RESET} [cmd]        — Browse code vault (tree | search <q> | inspect <bundle/unit> [--code] | archive | rebuild)")
     print(f"    {C.CYAN}lint{C.RESET}               — Check AST line budgets (<=300L/file, <=250L/class) & <aikiss> headers in lib/units/tests")
-    print(f"    {C.CYAN}model{C.RESET} [prov] [mod] — Switch LLM provider/models (gemini, openai, anthropic, llamacpp, ollama, openrouter, hybrid)")
-    print(f"    {C.CYAN}key{C.RESET} [VAR] [VAL]    — Set/verify API credentials or custom OPENAI_BASE_URL in .env")
+    print(f"    {C.CYAN}model{C.RESET} [prov] [mod] — Switch LLM provider/models (configured providers in config.yaml or hybrid)")
+    print(f"    {C.CYAN}key{C.RESET} [VAR] [VAL]    — Set/verify API credentials or custom endpoint URLs in .env")
     print(f"    {C.CYAN}run{C.RESET}                — Clean artifacts (keep ARCH.md) and start loop.py")
     print(f"    {C.CYAN}hardclean{C.RESET}          — Wipe everything including ARCH.md (ANNA rebuilds from brief/goal.md)")
     print(f"    {C.CYAN}clean{C.RESET}              — Reset artifacts & unit statuses without starting the loop")
     print(f"    {C.CYAN}status{C.RESET}             — Show active project/models, AST limits, vault stats, and workspace files")
+    print(f"    {C.CYAN}mcp{C.RESET} [cmd]          — Live MCP HTTP bridge (start [port] [--no-auth] | stop | status) or stdio")
     print(f"    {C.CYAN}exit{C.RESET}               — Quit CLI\n")
+
+
+_MCP_HTTP_CTRL = None
+
+
+def _handle_mcp_command(arg: str) -> None:
+    global _MCP_HTTP_CTRL
+    tokens = arg.strip().split()
+    sub = tokens[0].lower() if tokens else ""
+    if not sub:
+        os.execv(sys.executable, [sys.executable, str(ROOT / "mcp_server.py")])
+    import mcp_http
+    if _MCP_HTTP_CTRL is None:
+        _MCP_HTTP_CTRL = mcp_http.McpHttpController(on_event=lambda ln: print(f"\n  {C.DIM}{ln}{C.RESET}", flush=True))
+    if sub == "start":
+        no_auth = "--no-auth" in tokens
+        port_toks = [t for t in tokens[1:] if t.isdigit()]
+        port = int(port_toks[0]) if port_toks else mcp_http.DEFAULT_PORT
+        info = _MCP_HTTP_CTRL.start(port=port, require_auth=not no_auth)
+        mcp_http.print_startup_banner(info)
+    elif sub == "stop":
+        _MCP_HTTP_CTRL.stop()
+        print(f"  {C.GREEN}✓ MCP HTTP bridge stopped.{C.RESET}")
+    elif sub == "status":
+        st = _MCP_HTTP_CTRL.status()
+        state = f"{C.GREEN}running{C.RESET}" if st["running"] else f"{C.DIM}stopped{C.RESET}"
+        print(f"  MCP HTTP bridge: {state} | {st['url']} | auth={st['auth_required']} | requests={st['requests']}")
+        if st["running"] and st["token"]:
+            print(f"  Bearer token   : {st['token']}")
+    else:
+        print(f"  {C.YELLOW}Usage: mcp [start [port] [--no-auth] | stop | status]{C.RESET}")
 
 
 def _dispatch_command(cmd: str, arg: str) -> bool:
     """Executes a single CLI command. Returns False when the REPL should exit."""
     if cmd in {"exit", "quit", "q"}:
+        if _MCP_HTTP_CTRL is not None:
+            _MCP_HTTP_CTRL.stop()
         save_project_snapshot()
         return False
     elif cmd in {"help", "?", "-h", "--help"}:
@@ -1158,6 +1208,10 @@ def _dispatch_command(cmd: str, arg: str) -> bool:
         configure_credentials(arg)
     elif cmd == "status":
         show_status()
+    elif cmd == "mcp":
+        _handle_mcp_command(arg)
+    elif cmd == "mcp-http":
+        os.execv(sys.executable, [sys.executable, str(ROOT / "mcp_http.py"), *arg.split()])
     elif cmd == "clean":
         flag = ["--hard"] if arg.strip() == "--hard" else []
         print(f"  {C.DIM}→ Running clean.py {' '.join(flag)}...{C.RESET}", flush=True)
@@ -1192,9 +1246,9 @@ def main() -> None:
         _dispatch_command(cmd, arg)
         return
 
-    print(f"\n{C.BOLD}{C.CYAN}[alphabox]{C.RESET} Starting CLI...", flush=True)
+    print(f"\n{C.BOLD}{C.CYAN}[AIKISS: WORKSPACE]{C.RESET} Starting CLI...", flush=True)
     print(f"\n{C.BOLD}{C.CYAN}╔══════════════════════════════════════════════════════════════════════╗{C.RESET}")
-    print(f"{C.BOLD}{C.CYAN}║                alphabox by Milan Kazarka — INTERACTIVE CLI           ║{C.RESET}")
+    print(f"{C.BOLD}{C.CYAN}║         AIKISS: WORKSPACE by Milan Kazarka — INTERACTIVE CLI         ║{C.RESET}")
     print(f"{C.BOLD}{C.CYAN}╚══════════════════════════════════════════════════════════════════════╝{C.RESET}\n", flush=True)
 
     cfg = load_config()
@@ -1210,16 +1264,16 @@ def main() -> None:
                 print(f"  {C.YELLOW}⚠ {prov}{C.RESET} ({mod}) — {msg}", flush=True)
         _interactive_provider_setup(cfg, allow_skip=True)
     else:
-        verify_active_providers(prompt_if_missing=False)
+        verify_active_providers(prompt_if_missing=False, cfg=cfg)
 
     print_menu()
 
     while True:
         try:
-            raw = input(f"{C.BOLD}alphabox>{C.RESET} ").strip()
+            raw = input(f"{C.BOLD}AIKISS: WORKSPACE>{C.RESET} ").strip()
         except (EOFError, KeyboardInterrupt):
             save_project_snapshot()
-            print("\nExiting alphabox CLI.")
+            print("\nExiting AIKISS: WORKSPACE CLI.")
             break
 
         if not raw:

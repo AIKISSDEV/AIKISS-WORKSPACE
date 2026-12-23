@@ -10,7 +10,7 @@
 }
 </aikiss>
 """
-# alphabox by Milan Kazarka (milan.kazarka.office@gmail.com | https://aikiss.dev)
+# AIKISS: WORKSPACE by Milan Kazarka (milan.kazarka.office@gmail.com | https://aikiss.dev)
 
 import argparse
 import ast

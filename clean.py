@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-alphabox by Milan Kazarka
+AIKISS: WORKSPACE by Milan Kazarka
 Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
 Architecture: AIKISS (https://aikiss.dev)
 
@@ -37,7 +37,7 @@ def clear_directory_contents(directory: Path) -> int:
         return 0
     removed = 0
     for item in directory.iterdir():
-        if item.name == ".gitkeep":
+        if item.name == ".gitkeep" or (directory.name == "logs" and item.name == "mcp_jobs"):
             continue
         if item.is_dir():
             shutil.rmtree(item)
@@ -91,7 +91,7 @@ def clean_workspace(hard: bool = False) -> None:
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="alphabox workspace cleaner")
+    parser = argparse.ArgumentParser(description="AIKISS: WORKSPACE cleaner")
     parser.add_argument("--hard", action="store_true", help="Also wipe units/, tests/, ARCH.md, and RESEARCH_LOG.md")
     args = parser.parse_args()
     clean_workspace(hard=args.hard)

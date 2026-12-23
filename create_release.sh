@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# alphabox by Milan Kazarka
+# AIKISS: WORKSPACE by Milan Kazarka
 # Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
 # Architecture: AIKISS (https://aikiss.dev)
 
@@ -7,7 +7,7 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 VERSION="$(date +"%Y%m%d-%H%M%S")"
-RELEASE_NAME="alphabox-${VERSION}"
+RELEASE_NAME="aikiss-workspace-${VERSION}"
 RELEASES_ROOT="${ROOT_DIR}/releases"
 RELEASE_DIR="${RELEASES_ROOT}/${RELEASE_NAME}"
 
@@ -24,7 +24,7 @@ rsync -av \
   --exclude="*.pyc" \
   --exclude=".pytest_cache" \
   --exclude="releases" \
-  --exclude="alphabox" \
+  --exclude="aw" \
   --exclude="data/*" \
   --exclude="handoff/*" \
   --exclude="logs/*" \

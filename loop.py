@@ -3,7 +3,7 @@
 <aikiss>
 {
   "unit_id": "loop",
-  "purpose": "Sequential blackboard execution engine, AST size gate across lib/ and units/, surgical fault localizer, manifest-only cross-unit escalation, deterministic test runner, and vault orchestrator.",
+  "purpose": "Sequential blackboard execution engine, AST size gate across lib/ and units/, stepwise AST context escalator, structured JSON attempt ledger, manifest-only cross-unit escalation, deterministic test runner, and vault orchestrator.",
   "temporal_mode": "full_sample",
   "inputs": {
     "blackboard": "brief/*, config.yaml, PRIMER.md, PLAYBOOK.md, ARCH.md, RESEARCH_LOG.md, vault/*"
@@ -14,7 +14,7 @@
 }
 </aikiss>
 """
-# alphabox by Milan Kazarka
+# AIKISS: WORKSPACE by Milan Kazarka
 # Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
 # Architecture: AIKISS (https://aikiss.dev)
 from __future__ import annotations
@@ -31,10 +31,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 import api
 import ast_context
+import config_loader
+import context_escalator
 import vault_tool
 
 ROOT = Path(__file__).resolve().parent
@@ -53,7 +53,7 @@ TESTS_DIR = ROOT / "tests"
 HANDOFF_DIR = ROOT / "handoff"
 HANDOFF_PATH = HANDOFF_DIR / "HANDOFF.md"
 LOGS_DIR = ROOT / "logs"
-PROJECT_STATE_PATH = ROOT / ".alphabox_projects.json"
+PROJECT_STATE_PATH = ROOT / ".aikiss_projects.json"
 
 
 class C:
@@ -68,41 +68,11 @@ class C:
 
 
 def load_env_file() -> None:
-    if not ENV_PATH.exists():
-        return
-    for raw_line in ENV_PATH.read_text(encoding="utf-8").splitlines():
-        line = raw_line.strip()
-        if line and not line.startswith("#") and "=" in line:
-            k, v = line.split("=", 1)
-            os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+    config_loader.load_env_file(ENV_PATH)
 
 
 def load_config() -> dict[str, Any]:
-    if not CONFIG_PATH.exists():
-        return {
-            "roles": {
-                "default": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "anna": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "librarian": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "po": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "coder": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "low"},
-                "qa": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-                "researcher": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "high"},
-            },
-            "escalation_target": {"provider": "gemini", "model": "gemini-4-hydrogen", "thinking": "medium"},
-            "execution": {
-                "max_iterations": 25,
-                "max_unit_retries": 7,
-                "auto_escalate_attempt": 4,
-                "max_file_lines": 300,
-                "max_file_lines_grace": 35,
-                "max_class_lines": 250,
-                "surgical_patch_mode": True,
-            },
-            "vault": {"enabled": True, "dir": "vault", "auto_archive_on_complete": True, "max_shortlist_items": 8},
-        }
-    with open(CONFIG_PATH, "r", encoding="utf-8") as f:
-        return yaml.safe_load(f) or {}
+    return config_loader.load_config(CONFIG_PATH)
 
 
 def _mark_active_project_finished() -> None:
@@ -132,20 +102,8 @@ def is_vault_enabled(cfg: dict[str, Any]) -> bool:
     return bool(cfg.get("vault", {}).get("enabled", True))
 
 
-def get_role_model(cfg: dict[str, Any], role: str, attempt: int = 1) -> tuple[str, str, str]:
-    exec_cfg = cfg.get("execution", {})
-    auto_esc = int(exec_cfg.get("auto_escalate_attempt", 4))
-    if attempt >= auto_esc and cfg.get("escalation_target"):
-        esc = cfg["escalation_target"]
-        return esc.get("provider", "gemini"), esc.get("model", "gemini-4-hydrogen"), esc.get("thinking", "high")
-
-    roles = cfg.get("roles", {})
-    r_cfg = roles.get(role) or roles.get("default") or {}
-    return (
-        r_cfg.get("provider", "gemini"),
-        r_cfg.get("model", "gemini-4-hydrogen"),
-        r_cfg.get("thinking", "high"),
-    )
+def get_role_model(cfg: dict[str, Any], role: str, attempt: int = 1) -> tuple[str, str, str, bool]:
+    return config_loader.resolve_role_config(cfg, role=role, attempt=attempt)
 
 
 def log_trace(step_label: str, role: str, prompt: str, response: str) -> None:
@@ -383,6 +341,179 @@ def parse_qa_fault_symbols(qa_resp: str) -> list[str]:
     return [s for s in cleaned if s and s.lower() != "none"]
 
 
+def _attempt_history_path(unit_id: str) -> Path:
+    return LOGS_DIR / f"attempt_history_{unit_id}.json"
+
+
+def _load_attempt_history(unit_id: str) -> dict[str, Any]:
+    path = _attempt_history_path(unit_id)
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("attempts"), list):
+                return data
+        except Exception:
+            pass
+    return {"unit_id": unit_id, "attempts": []}
+
+
+def _save_attempt_history(unit_id: str, history: dict[str, Any]) -> None:
+    LOGS_DIR.mkdir(parents=True, exist_ok=True)
+    history["attempts"] = history.get("attempts", [])[-6:]
+    _attempt_history_path(unit_id).write_text(
+        json.dumps(history, indent=2, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+
+
+def _parse_failure_details(raw_text: str, stage: str) -> dict[str, Any]:
+    """Extracts structured error types, failed test names, and concise reasons from pytest/CLI/QA output."""
+    failed_tests = list(dict.fromkeys(re.findall(r"FAILED\s+\S+::(test_[A-Za-z0-9_]+)", raw_text)))
+    error_types = list(
+        dict.fromkeys(
+            re.findall(
+                r"\b([A-Z][A-Za-z0-9_]*(?:Error|Exception|Exit|Failure)|AST_SIZE_LIMIT|JSONDecodeError)\b",
+                raw_text,
+            )
+        )
+    )
+    reasons: list[str] = []
+    for ln in raw_text.splitlines():
+        s = ln.strip()
+        if s.startswith("E   "):
+            reasons.append(s[4:].strip()[:240])
+        elif s.startswith("Error:") or "AST_SIZE_LIMIT:" in s or "Invalid stdout JSON" in s or "Stdout did not end" in s:
+            reasons.append(s[:240])
+        elif stage == "qa" and s and not s.startswith(("VERDICT:", "FAULT_SYMBOLS:")):
+            reasons.append(s[:240])
+
+    dedup_reasons = list(dict.fromkeys(reasons))[:6]
+    if not dedup_reasons:
+        tail = [ln.strip() for ln in raw_text.splitlines() if ln.strip()][-3:]
+        dedup_reasons = [t[:240] for t in tail]
+
+    return {
+        "stage": stage,
+        "error_types": error_types[:6],
+        "failed_tests": failed_tests[:8],
+        "explained_reasons": dedup_reasons,
+    }
+
+
+def _record_attempt_event(
+    unit_id: str,
+    attempt_num: int | None = None,
+    *,
+    stage: str | None = None,
+    status: str | None = None,
+    raw_diagnostic: str | None = None,
+    files_modified: list[str] | None = None,
+    architect_diagnosis: list[str] | None = None,
+) -> None:
+    """Upserts structured attempt telemetry in logs/attempt_history_<unit_id>.json."""
+    history = _load_attempt_history(unit_id)
+    attempts: list[dict[str, Any]] = history["attempts"]
+
+    if attempt_num is None:
+        attempt_num = attempts[-1]["attempt"] if attempts else 1
+
+    entry = next((a for a in attempts if a.get("attempt") == attempt_num), None)
+    if entry is None:
+        entry = {"attempt": attempt_num}
+        attempts.append(entry)
+
+    if status:
+        entry["status"] = status
+    if files_modified is not None:
+        entry["files_modified"] = files_modified
+    if architect_diagnosis is not None:
+        entry["architect_diagnosis"] = architect_diagnosis
+    if raw_diagnostic is not None:
+        parsed = _parse_failure_details(raw_diagnostic, stage=stage or entry.get("stage", "runtime"))
+        entry.update(parsed)
+    elif stage:
+        entry["stage"] = stage
+
+    _save_attempt_history(unit_id, history)
+
+
+def _format_attempt_history_block(unit_id: str, current_attempt: int, max_retries: int) -> str:
+    """Renders compact JSON attempt history so Coder avoids repeating failed approaches."""
+    history = _load_attempt_history(unit_id)
+    if not history.get("attempts"):
+        return ""
+    payload = {
+        "unit_id": unit_id,
+        "current_attempt": current_attempt,
+        "max_unit_retries": max_retries,
+        "prior_attempts": history["attempts"],
+    }
+    return (
+        "## ATTEMPT HISTORY & PARSED FAILURE LOG (JSON)\n"
+        "Review every prior attempt's `explained_reasons`, `error_types`, and `architect_diagnosis` below. "
+        "Do NOT repeat an approach that already failed.\n"
+        f"```json\n{json.dumps(payload, indent=2, ensure_ascii=False)}\n```"
+    )
+
+
+def _extract_compact_traceback(uid: str, fallback_err: str, max_chars: int = 3500) -> str:
+    """Preserves every FAILED header, failing '>' source line, 'E ' exception, and project stack frame."""
+    tb_file = LOGS_DIR / f"last_failure_{uid}.log"
+    raw = tb_file.read_text(encoding="utf-8") if tb_file.exists() else fallback_err
+    if not raw.strip():
+        return ""
+
+    kept: list[str] = []
+    for ln in raw.splitlines():
+        s = ln.strip()
+        if (
+            s.startswith(("FAILED ", "E   ", "> ", "____", "===="))
+            or "units/" in s
+            or "lib/" in s
+            or "tests/" in s
+            or "Error:" in s
+        ):
+            kept.append(ln)
+
+    body = "\n".join(kept) if kept else raw[-max_chars:]
+    if len(body) > max_chars:
+        body = body[: max_chars // 2] + "\n... [middle truncated] ...\n" + body[-(max_chars // 2) :]
+    return f"## FULL FAILURE DIAGNOSTIC (UNCLIPPED)\n```text\n{body}\n```"
+
+
+def _parse_trailing_json_telemetry(run_out: list[str]) -> tuple[dict[str, Any] | None, str]:
+    """Parses single-line or pretty-printed trailing JSON object from unit stdout."""
+    non_empty = [ln.rstrip() for ln in run_out if ln.strip()]
+    if not non_empty:
+        return None, "Unit emitted empty stdout (expected a JSON telemetry object as the final stdout line)."
+
+    last_line = non_empty[-1].strip()
+    try:
+        obj = json.loads(last_line)
+        if isinstance(obj, dict):
+            return obj, ""
+    except Exception:
+        pass
+
+    # Support multi-line pretty-printed trailing JSON object on stdout
+    window = non_empty[-60:]
+    for idx in range(len(window) - 1, -1, -1):
+        if window[idx].lstrip().startswith("{"):
+            candidate = "\n".join(window[idx:])
+            try:
+                obj = json.loads(candidate)
+                if isinstance(obj, dict):
+                    return obj, ""
+            except Exception:
+                continue
+
+    return (
+        None,
+        f"Stdout did not end with a JSON telemetry object (got: {last_line[:220]}). "
+        "Print a single-line `json.dumps({...})` object as the final `stdout` line and route all human-readable charts/logs to `stderr`.",
+    )
+
+
 def invoke_agent(
     cfg: dict[str, Any],
     role: str,
@@ -391,20 +522,49 @@ def invoke_agent(
     attempt: int = 1,
     timeout_s: int = 300,
 ) -> str:
-    provider, model, thinking = get_role_model(cfg, role, attempt=attempt)
+    provider, model, thinking, escalated = get_role_model(cfg, role, attempt=attempt)
     primer = PRIMER_PATH.read_text(encoding="utf-8") if PRIMER_PATH.exists() else ""
     system_prompt = (
-        f"You are `{role.upper()}` operating inside the `alphabox` AIKISS multi-agent runtime.\n"
+        f"You are `{role.upper()}` operating inside the `AIKISS: WORKSPACE` (AIKISS v2) multi-agent runtime.\n"
         f"Follow PRIMER.md strictly. Use ```file:<relative_path>``` for new/full files or ```patch:<relative_path>::<symbol>``` for localized edits.\n\n"
         f"## PRIMER.md\n{primer}"
     )
 
+    esc_tag = ", escalated" if escalated else ""
     print(
         f"  {C.CYAN}▶ [{role.upper()}]{C.RESET} {step_label} "
-        f"{C.DIM}({provider}:{model}, thinking={thinking}, attempt={attempt}){C.RESET}",
+        f"{C.DIM}({provider}:{model}, thinking={thinking}, attempt={attempt}{esc_tag}){C.RESET}",
         flush=True,
     )
-    resp, _ = api.call_model(provider, model, system_prompt, user_prompt, thinking=thinking, timeout_s=timeout_s)
+    try:
+        resp, _ = api.call_model(
+            provider,
+            model,
+            system_prompt,
+            user_prompt,
+            thinking=thinking,
+            timeout_s=timeout_s,
+            cfg=cfg,
+        )
+    except Exception as primary_err:
+        fb = config_loader.get_local_fallback(cfg)
+        if not fb or (fb["provider"], fb["model"]) == (provider, model):
+            raise
+        err_line = str(primary_err).splitlines()[0][:100]
+        print(
+            f"  {C.YELLOW}⚠ [{role.upper()}] Primary {provider}:{model} failed ({err_line}); "
+            f"falling back to {fb['provider']}:{fb['model']}...{C.RESET}",
+            flush=True,
+        )
+        resp, _ = api.call_model(
+            fb["provider"],
+            fb["model"],
+            system_prompt,
+            user_prompt,
+            thinking=fb["thinking"],
+            timeout_s=timeout_s,
+            cfg=cfg,
+        )
     log_trace(step_label, role, user_prompt, resp)
     return resp
 
@@ -546,6 +706,8 @@ def _check_python_files_ast_gate(
         except SyntaxError as syn_err:
             err_msg = f"SyntaxError in {rel} line {syn_err.lineno}: {syn_err.msg}"
             print(f"  {C.RED}✗ {err_msg}{C.RESET}", flush=True)
+            _save_failure_traceback(unit_id, err_msg)
+            _record_attempt_event(unit_id, stage="ast_syntax", status="failed_test", raw_diagnostic=err_msg)
             update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": err_msg})
             return False
 
@@ -561,10 +723,13 @@ def _check_python_files_ast_gate(
 
     if violations_all:
         directives = "; ".join(violations_all)
+        err_msg = f"AST_SIZE_LIMIT: {directives}"
         print(f"  {C.YELLOW}⚠ [AST-GATE] {unit_id} exceeded line budget -> needs_split: {directives}{C.RESET}", flush=True)
+        _save_failure_traceback(unit_id, err_msg)
+        _record_attempt_event(unit_id, stage="ast_gate", status="needs_split", raw_diagnostic=err_msg)
         update_unit_in_arch(
             unit_id,
-            {"status": "needs_split", "last_error": f"AST_SIZE_LIMIT: {directives}", "fault_symbols": "none"},
+            {"status": "needs_split", "last_error": err_msg, "fault_symbols": "none"},
         )
         return False
 
@@ -578,10 +743,14 @@ def run_unit_test_and_exec(unit: dict[str, Any], cfg: dict[str, Any]) -> None:
     test_files = sorted(TESTS_DIR.glob(f"test_{unit_id}.*")) if TESTS_DIR.exists() else []
 
     if not unit_files:
-        update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": f"Missing unit file units/{unit_id}.*"})
+        msg = f"Missing unit file units/{unit_id}.*"
+        _record_attempt_event(unit_id, stage="runner", status="failed_test", raw_diagnostic=msg)
+        update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": msg})
         return
     if not test_files:
-        update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": f"Missing test file tests/test_{unit_id}.*"})
+        msg = f"Missing test file tests/test_{unit_id}.*"
+        _record_attempt_event(unit_id, stage="runner", status="failed_test", raw_diagnostic=msg)
+        update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": msg})
         return
 
     unit_file = unit_files[0]
@@ -595,8 +764,12 @@ def run_unit_test_and_exec(unit: dict[str, Any], cfg: dict[str, Any]) -> None:
 
     gate_targets: list[tuple[Path, str]] = [(unit_file, unit_id)]
     if LIB_DIR.exists():
+        unit_src_text = unit_file.read_text(encoding="utf-8", errors="replace") if unit_file.exists() else ""
+        declared_libs = unit.get("lib_modules", "")
         for lib_py in sorted(LIB_DIR.glob("*.py")):
-            if lib_py.name != "__init__.py":
+            if lib_py.name == "__init__.py":
+                continue
+            if lib_py.stem in unit_src_text or lib_py.name in declared_libs:
                 gate_targets.append((lib_py, lib_py.stem))
     for h_rel in _declared_handoff_py_outputs(unit):
         h_path = ROOT / h_rel
@@ -614,6 +787,7 @@ def run_unit_test_and_exec(unit: dict[str, Any], cfg: dict[str, Any]) -> None:
     if rc_test != 0:
         raw_tb = "\n".join(test_out + test_err)
         _save_failure_traceback(unit_id, raw_tb)
+        _record_attempt_event(unit_id, stage="pytest", status="failed_test", raw_diagnostic=raw_tb)
         diag = "\n".join((test_out + test_err)[-30:])
         diag_one_line = " | ".join(ln.strip() for ln in diag.splitlines() if ln.strip())[:900]
         print(f"  {C.RED}✗ pytest failed for {unit_id}{C.RESET}", flush=True)
@@ -647,6 +821,7 @@ def run_unit_test_and_exec(unit: dict[str, Any], cfg: dict[str, Any]) -> None:
     if rc_run != 0:
         raw_tb = "\n".join(run_err + run_out)
         _save_failure_traceback(unit_id, raw_tb)
+        _record_attempt_event(unit_id, stage="cli_exec", status="failed_test", raw_diagnostic=raw_tb)
         diag = "\n".join((run_err + run_out)[-30:])
         diag_one_line = " | ".join(ln.strip() for ln in diag.splitlines() if ln.strip())[:900]
         print(f"  {C.RED}✗ CLI execution failed for {unit_id}{C.RESET}", flush=True)
@@ -656,31 +831,25 @@ def run_unit_test_and_exec(unit: dict[str, Any], cfg: dict[str, Any]) -> None:
         )
         return
 
-    non_empty_out = [ln.strip() for ln in run_out if ln.strip()]
-    if not non_empty_out:
-        update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": "Unit emitted empty stdout (expected JSON telemetry)."})
-        return
-
-    last_line = non_empty_out[-1]
-    try:
-        telemetry_obj = json.loads(last_line)
-        if not isinstance(telemetry_obj, dict):
-            raise ValueError("Final stdout JSON must be an object.")
-    except Exception as exc:
-        print(f"  {C.RED}✗ Invalid JSON stdout telemetry for {unit_id}: {exc}{C.RESET}", flush=True)
+    telemetry_obj, telemetry_err = _parse_trailing_json_telemetry(run_out)
+    if telemetry_obj is None:
+        raw_diag = f"{telemetry_err}\n--- STDOUT TAIL ---\n" + "\n".join(run_out[-25:])
+        _save_failure_traceback(unit_id, raw_diag)
+        _record_attempt_event(unit_id, stage="stdout_telemetry", status="failed_test", raw_diagnostic=telemetry_err)
+        print(f"  {C.RED}✗ Invalid JSON stdout telemetry for {unit_id}: {telemetry_err}{C.RESET}", flush=True)
         update_unit_in_arch(
             unit_id,
-            {"status": "failed_test", "last_error": f"Invalid stdout JSON ({exc}): {last_line[:300]}"},
+            {"status": "failed_test", "last_error": telemetry_err[:900], "fault_symbols": "none"},
         )
         return
 
     if raw_out and raw_out.lower() not in {"none", "n/a", "-"}:
         primary_out_path = ROOT / raw_out.split(",")[0].strip()
         if not primary_out_path.exists():
-            update_unit_in_arch(
-                unit_id,
-                {"status": "failed_test", "last_error": f"Declared output file missing: {primary_out_path.relative_to(ROOT)}"},
-            )
+            msg = f"Declared output file missing: {primary_out_path.relative_to(ROOT)}"
+            _save_failure_traceback(unit_id, msg)
+            _record_attempt_event(unit_id, stage="output_check", status="failed_test", raw_diagnostic=msg)
+            update_unit_in_arch(unit_id, {"status": "failed_test", "last_error": msg})
             return
 
     print(f"  {C.GREEN}✓ {unit_id} passed AST gate, pytest + CLI execution.{C.RESET}", flush=True)
@@ -821,43 +990,172 @@ def _build_surgical_coder_context(
     return u_loc, aux_locs, t_loc
 
 
+def _build_tiered_coder_context(
+    target: dict[str, Any],
+    u_files: list[Path],
+    t_files: list[Path],
+    attempt: int,
+    auto_esc: int,
+    surgical_enabled: bool,
+    max_file_lines: int,
+    max_class_lines: int,
+    handoff_py_outs: list[str],
+    extra_targets_note: str,
+) -> tuple[bool, bool, str, str, dict[str, Any] | None, dict[str, Any] | None]:
+    """Builds stepwise AST context (Tier 1 slice -> Tier 2 callgraph -> Tier 3 full unlock) for Coder Pass 1."""
+    uid = target["unit_id"]
+    status_now = target.get("status", "").lower()
+    has_existing_py = bool(u_files and u_files[0].exists() and u_files[0].suffix == ".py")
+    test_path = t_files[0] if t_files else None
+
+    if has_existing_py and surgical_enabled and status_now in {"failed_test", "qa_rejected"}:
+        tb_file = LOGS_DIR / f"last_failure_{uid}.log"
+        raw_tb = tb_file.read_text(encoding="utf-8") if tb_file.exists() else target.get("last_error", "")
+        esc_plan: context_escalator.EscalationPlan | None = None
+        try:
+            esc_plan = context_escalator.build_escalated_context(
+                attempt=attempt,
+                auto_escalate_attempt=auto_esc,
+                unit_path=u_files[0],
+                test_path=test_path,
+                traceback_text=raw_tb,
+                root_dir=ROOT,
+                surgical_patch_mode=surgical_enabled,
+            )
+        except Exception:
+            esc_plan = None
+
+        if esc_plan is not None and esc_plan.tier >= 2:
+            savings_pct = max(0.0, (1.0 - esc_plan.estimated_tokens / max(1, esc_plan.baseline_tokens)) * 100.0)
+            print(
+                f"  {C.CYAN}→ [CONTEXT-TIER {esc_plan.tier}:{esc_plan.label}]{C.RESET} {uid} "
+                f"{C.DIM}(~{esc_plan.estimated_tokens} vs ~{esc_plan.baseline_tokens} tokens, "
+                f"{savings_pct:.1f}% saved | {esc_plan.reason}){C.RESET}",
+                flush=True,
+            )
+            blocks = [esc_plan.unit_context]
+            if esc_plan.lib_context:
+                blocks.append(esc_plan.lib_context)
+            if esc_plan.test_context:
+                blocks.append(esc_plan.test_context)
+            for h_rel in handoff_py_outs:
+                h_path = ROOT / h_rel
+                if h_path.exists():
+                    blocks.append(f"## EXISTING DECLARED DELIVERABLE ({h_rel})\n```python\n{h_path.read_text(encoding='utf-8')}\n```")
+                else:
+                    blocks.append(f"## MISSING DECLARED OUTPUT (`{h_rel}`)\n`{h_rel}` does not exist on disk yet. Emit ```file:{h_rel}``` if required.")
+            emit_instruction = (
+                f"Cross-module/full context unlocked (Tier {esc_plan.tier}: {esc_plan.label}). "
+                f"Emit complete ```file:units/{uid}.py``` and/or ```file:lib/<module>.py```{extra_targets_note} "
+                f"(or ```patch:...``` blocks) to fix both module exports and upstream library contracts."
+            )
+            _, _, t_loc = _build_surgical_coder_context(target, u_files[0], test_path, surgical_enabled=True)
+            return False, True, "\n\n".join(blocks), emit_instruction, None, t_loc
+
+        u_loc, lib_locs, t_loc = _build_surgical_coder_context(
+            target,
+            u_files[0],
+            test_path,
+            surgical_enabled=True,
+        )
+        use_surgical_unit = bool((u_loc and u_loc.get("localized")) or lib_locs)
+        if use_surgical_unit:
+            slice_blocks: list[str] = []
+            if u_loc and u_loc.get("localized"):
+                print(
+                    f"  {C.CYAN}→ [AST-SLICE]{C.RESET} {uid}: {', '.join(u_loc['target_symbols'])} "
+                    f"{C.DIM}(~{u_loc['token_savings_pct']}% token savings: ~{u_loc['slice_tokens_est']} vs ~{u_loc['full_file_tokens_est']} est. tokens){C.RESET}",
+                    flush=True,
+                )
+                slice_blocks.append(f"## SURGICAL FAILURE SLICE (units/{uid}.py)\n```text\n{u_loc['prompt_slice']}\n```")
+            for l_loc in lib_locs:
+                print(
+                    f"  {C.CYAN}→ [AST-SLICE]{C.RESET} {l_loc['file']}: {', '.join(l_loc['target_symbols'])} "
+                    f"{C.DIM}(~{l_loc['token_savings_pct']}% token savings){C.RESET}",
+                    flush=True,
+                )
+                slice_blocks.append(f"## SURGICAL FAILURE SLICE ({l_loc['file']})\n```text\n{l_loc['prompt_slice']}\n```")
+            for h_rel in handoff_py_outs:
+                if not (ROOT / h_rel).exists():
+                    slice_blocks.append(
+                        f"## MISSING DECLARED OUTPUT (`{h_rel}`)\n`{h_rel}` does not exist on disk yet. Emit ```file:{h_rel}``` if required."
+                    )
+            emit_instruction = (
+                f"Emit minimal surgical patch block(s) using ```patch:units/{uid}.py::<symbol_name>``` or "
+                f"```patch:lib/<module>.py::<symbol_name>``` for the modified method(s)/function(s) "
+                f"(or emit complete ```file:...``` blocks ONLY for `units/{uid}.py`, `lib/<module>.py`{extra_targets_note})."
+            )
+            return True, True, "\n\n".join(slice_blocks), emit_instruction, u_loc, t_loc
+
+    existing_parts: list[str] = []
+    if u_files and u_files[0].exists():
+        u_src_now = u_files[0].read_text(encoding="utf-8")
+        existing_parts.append(f"## EXISTING IMPLEMENTATION ({u_files[0].relative_to(ROOT)})\n```python\n{u_src_now}\n```")
+        lib_refs = _get_referenced_lib_sources(u_src_now, target.get("last_error", ""))
+        if lib_refs:
+            existing_parts.append(f"## REFERENCED lib/ MODULES\n{lib_refs}")
+    for h_rel in handoff_py_outs:
+        h_path = ROOT / h_rel
+        if h_path.exists():
+            existing_parts.append(f"## EXISTING DECLARED DELIVERABLE ({h_rel})\n```python\n{h_path.read_text(encoding='utf-8')}\n```")
+    split_note = (
+        f"\nIMPORTANT (`needs_split`): Extract reusable typed classes/functions into `lib/<module>.py` and refactor "
+        f"`units/{uid}.py` into a thin CLI runner so EVERY file is <= {max_file_lines} lines and EVERY class is <= {max_class_lines} lines.\n"
+        if status_now == "needs_split"
+        else ""
+    )
+    emit_instruction = (
+        f"{split_note}Emit ```file:units/{uid}.py``` and/or ```file:lib/<module>.py```{extra_targets_note} "
+        f"(or ```patch:lib/<module>.py::<symbol>```)."
+    )
+    return False, False, "\n\n".join(existing_parts), emit_instruction, None, None
+
+
 def run_manifest_only_anna_escalation(
     cfg: dict[str, Any],
     target: dict[str, Any],
     arch_text: str,
+    attempt: int,
+    max_retries: int,
 ) -> bool:
-    """Escalates repeated failures to Anna using ONLY ARCH.md + <aikiss> JSON manifests (zero raw source)."""
+    """Escalates repeated failures to Anna using ARCH.md + <aikiss> manifests + JSON attempt ledger."""
     uid = target["unit_id"]
     all_manifests = get_upstream_manifests_summary(exclude_uid="")
-    tb_file = LOGS_DIR / f"last_failure_{uid}.log"
-    err_snip = (
-        tb_file.read_text(encoding="utf-8")[-2000:]
-        if tb_file.exists()
-        else target.get("last_error", target.get("qa_critique", "(none)"))
-    )
+    compact_tb = _extract_compact_traceback(uid, target.get("last_error", target.get("qa_critique", "(none)")), max_chars=2400)
+    history_block = _format_attempt_history_block(uid, current_attempt=attempt, max_retries=max_retries)
 
     user_prompt = (
         f"## TASK: MANIFEST-ONLY ARCHITECTURAL ESCALATION FOR `{uid}`\n"
-        f"Unit `{uid}` has failed multiple attempts. Inspect `ARCH.md`, the `<aikiss>` JSON manifests of all `lib/` modules and units below "
-        "(no raw source is included), and the latest diagnostic log.\n"
+        f"Unit `{uid}` has failed {attempt - 1} consecutive attempt(s). Inspect `ARCH.md`, the `<aikiss>` JSON manifests of all `lib/` modules and units, "
+        "the structured attempt history, and the failure diagnostic below.\n"
         "- If the root cause is a cross-unit schema mismatch, missing upstream output, or oversized unit scope, update `ARCH.md` "
         "(setting affected unit(s) to `- status: ready_for_dev`) and emit ```file:ARCH.md```.\n"
-        "- If `ARCH.md` boundaries and schemas are already sound and this is strictly an internal implementation bug in `"
+        "- If `ARCH.md` boundaries and schemas are already sound and this is an internal bug in `"
         + uid
-        + "`, output `STATUS: NO_OP`.\n\n"
+        + "` or its `lib/` helper, output `DIAGNOSIS:` followed by 3–5 concise bullet points identifying the exact `file::symbol` "
+        "and invariant mismatch so Coder fixes it on the next pass.\n\n"
         f"## FAILING UNIT BLOCK\n{target['raw_block']}\n\n"
         f"## ALL LIB & UNIT <aikiss> MANIFESTS\n{all_manifests or '(none)'}\n\n"
-        f"## LATEST ERROR / QA DIAGNOSTIC\n```text\n{err_snip}\n```\n\n"
+        f"{history_block}\n\n"
+        f"{compact_tb}\n\n"
         f"## CURRENT ARCH.md\n{arch_text}"
     )
-    resp = invoke_agent(cfg, "anna", f"anna_escalate_{uid}", user_prompt, attempt=1)
-    if "STATUS: NO_OP" in resp and "```file:ARCH.md" not in resp:
-        print(f"  {C.DIM}→ [ANNA-ESCALATION] Boundaries verified for {uid} (NO_OP); proceeding to escalated Coder.{C.RESET}", flush=True)
-        return False
+    resp = invoke_agent(cfg, "anna", f"anna_escalate_{uid}", user_prompt, attempt=attempt)
     written = extract_and_write_files(resp, allowed_prefixes=("ARCH.md",))
     if written:
         print(f"  {C.CYAN}✓ [ANNA-ESCALATION] Updated ARCH.md contracts for {uid}.{C.RESET}", flush=True)
         return True
+
+    diag_lines = [
+        ln.strip()
+        for ln in resp.splitlines()
+        if ln.strip() and not ln.strip().startswith(("STATUS:", "DIAGNOSIS:"))
+    ][:6]
+    if diag_lines:
+        _record_attempt_event(uid, attempt_num=attempt - 1, architect_diagnosis=diag_lines)
+        print(f"  {C.CYAN}→ [ANNA-ESCALATION] Saved root-cause diagnosis for {uid} ({len(diag_lines)} point(s)).{C.RESET}", flush=True)
+    else:
+        print(f"  {C.DIM}→ [ANNA-ESCALATION] Boundaries verified for {uid}; proceeding to escalated Coder.{C.RESET}", flush=True)
     return False
 
 
@@ -904,7 +1202,7 @@ def main() -> None:
     research_iter = 0
 
     print(
-        f"\n{C.BOLD}{C.CYAN}[alphabox loop]{C.RESET} Starting execution engine "
+        f"\n{C.BOLD}{C.CYAN}[AIKISS: WORKSPACE loop]{C.RESET} Starting execution engine "
         f"(Mode={mode}, file_limit={max_file_lines}L (+{grace_lines}L grace), class_limit={max_class_lines}L, surgical={surgical_enabled})...\n",
         flush=True,
     )
@@ -1015,6 +1313,8 @@ def main() -> None:
                 fault_syms = parse_qa_fault_symbols(resp)
                 critique_line = " | ".join(ln.strip() for ln in resp.splitlines() if ln.strip())[:900]
                 fault_str = ", ".join(fault_syms) if fault_syms else "none"
+                _save_failure_traceback(uid, resp)
+                _record_attempt_event(uid, stage="qa", status="qa_rejected", raw_diagnostic=resp)
                 print(f"  {C.YELLOW}⚠ QA rejected {uid} (fault_symbols: {fault_str}){C.RESET}", flush=True)
                 update_unit_in_arch(
                     uid,
@@ -1046,7 +1346,7 @@ def main() -> None:
                 and uid not in escalated_units
             ):
                 escalated_units.add(uid)
-                if run_manifest_only_anna_escalation(cfg, target, arch_text):
+                if run_manifest_only_anna_escalation(cfg, target, arch_text, attempt=attempt, max_retries=max_unit_retries):
                     unit_attempts[uid] = 1
                     continue
 
@@ -1068,78 +1368,49 @@ def main() -> None:
 
             u_files = sorted(UNITS_DIR.glob(f"{uid}.*"))
             t_files = sorted(TESTS_DIR.glob(f"test_{uid}.*"))
-            u_loc, lib_locs, t_loc = _build_surgical_coder_context(
-                target,
-                u_files[0] if u_files else UNITS_DIR / f"{uid}.py",
-                t_files[0] if t_files else None,
+            (
+                use_surgical_unit,
+                impl_localized,
+                code_context_block,
+                emit_instruction,
+                u_loc,
+                t_loc,
+            ) = _build_tiered_coder_context(
+                target=target,
+                u_files=u_files,
+                t_files=t_files,
+                attempt=attempt,
+                auto_esc=auto_esc,
                 surgical_enabled=surgical_enabled,
+                max_file_lines=max_file_lines,
+                max_class_lines=max_class_lines,
+                handoff_py_outs=handoff_py_outs,
+                extra_targets_note=extra_targets_note,
             )
 
-            use_surgical_unit = bool((u_loc and u_loc.get("localized")) or lib_locs)
-            if use_surgical_unit:
-                slice_blocks: list[str] = []
-                if u_loc and u_loc.get("localized"):
-                    print(
-                        f"  {C.CYAN}→ [AST-SLICE]{C.RESET} {uid}: {', '.join(u_loc['target_symbols'])} "
-                        f"{C.DIM}(~{u_loc['token_savings_pct']}% token savings: ~{u_loc['slice_tokens_est']} vs ~{u_loc['full_file_tokens_est']} est. tokens){C.RESET}",
-                        flush=True,
-                    )
-                    slice_blocks.append(
-                        f"## SURGICAL FAILURE SLICE (units/{uid}.py)\n```text\n{u_loc['prompt_slice']}\n```"
-                    )
-                for l_loc in lib_locs:
-                    print(
-                        f"  {C.CYAN}→ [AST-SLICE]{C.RESET} {l_loc['file']}: {', '.join(l_loc['target_symbols'])} "
-                        f"{C.DIM}(~{l_loc['token_savings_pct']}% token savings){C.RESET}",
-                        flush=True,
-                    )
-                    slice_blocks.append(
-                        f"## SURGICAL FAILURE SLICE ({l_loc['file']})\n```text\n{l_loc['prompt_slice']}\n```"
-                    )
-                for h_rel in handoff_py_outs:
-                    if not (ROOT / h_rel).exists():
-                        slice_blocks.append(
-                            f"## MISSING DECLARED OUTPUT (`{h_rel}`)\n`{h_rel}` does not exist on disk yet. Emit ```file:{h_rel}``` if required."
-                        )
-                code_context_block = "\n\n".join(slice_blocks)
-                emit_instruction = (
-                    f"Emit minimal surgical patch block(s) using ```patch:units/{uid}.py::<symbol_name>``` or "
-                    f"```patch:lib/<module>.py::<symbol_name>``` for the modified method(s)/function(s) "
-                    f"(or emit complete ```file:...``` blocks ONLY for `units/{uid}.py`, `lib/<module>.py`{extra_targets_note})."
-                )
-            else:
-                existing_parts: list[str] = []
-                if u_files:
-                    u_src_now = u_files[0].read_text(encoding="utf-8")
-                    existing_parts.append(f"## EXISTING IMPLEMENTATION ({u_files[0].relative_to(ROOT)})\n```python\n{u_src_now}\n```")
-                    lib_refs = _get_referenced_lib_sources(u_src_now, target.get("last_error", ""))
-                    if lib_refs:
-                        existing_parts.append(f"## REFERENCED lib/ MODULES\n{lib_refs}")
-                for h_rel in handoff_py_outs:
-                    h_path = ROOT / h_rel
-                    if h_path.exists():
-                        existing_parts.append(f"## EXISTING DECLARED DELIVERABLE ({h_rel})\n```python\n{h_path.read_text(encoding='utf-8')}\n```")
-                split_note = (
-                    f"\nIMPORTANT (`needs_split`): Extract reusable typed classes/functions into `lib/<module>.py` and refactor "
-                    f"`units/{uid}.py` into a thin CLI runner so EVERY file is <= {max_file_lines} lines and EVERY class is <= {max_class_lines} lines.\n"
-                    if status_now == "needs_split"
-                    else ""
-                )
-                code_context_block = "\n\n".join(existing_parts)
-                emit_instruction = (
-                    f"{split_note}Emit ```file:units/{uid}.py``` and/or ```file:lib/<module>.py```{extra_targets_note} "
-                    f"(or ```patch:lib/<module>.py::<symbol>```)."
-                )
+            history_block = (
+                _format_attempt_history_block(uid, current_attempt=attempt, max_retries=max_unit_retries)
+                if status_now in {"needs_split", "failed_test", "qa_rejected"}
+                else ""
+            )
+            failure_diag_block = (
+                _extract_compact_traceback(uid, target.get("last_error", ""))
+                if status_now in {"failed_test", "qa_rejected"}
+                else ""
+            )
 
             # Pass 1: Unit implementation (and optional lib/ or declared handoff/*.py components) or surgical symbol patch
             pass1_prompt = (
-                f"## TASK: {'PATCH' if use_surgical_unit else 'IMPLEMENT'} UNIT `units/{uid}.py` (PASS 1/2 — CODE)\n"
+                f"## TASK: {'PATCH' if use_surgical_unit else 'IMPLEMENT'} UNIT `units/{uid}.py` "
+                f"(ATTEMPT {attempt}/{max_unit_retries} — PASS 1/2 CODE)\n"
                 f"Write/patch clean, single-responsibility code (<= {max_file_lines} lines/file, <= {max_class_lines} lines/class). "
                 "Place reusable typed classes/algorithms in `lib/<module>.py` (with `<aikiss>` JSON header) and keep `units/<uid>.py` "
                 "as a thin CLI runner matching `--input`/`--output`, `stderr` progress logs, and single-line JSON `stdout` telemetry.\n"
                 f"{emit_instruction}\n\n"
                 f"## UNIT BLOCK (ARCH.md)\n{target['raw_block']}\n\n"
-                f"{upstream_block}"
+                + (f"{history_block}\n\n" if history_block else "")
+                + (f"{failure_diag_block}\n\n" if failure_diag_block else "")
+                + f"{upstream_block}"
                 f"## PLAYBOOK.md\n{playbook}\n\n"
                 f"{code_context_block}\n\n"
                 f"{vault_ctx}"
@@ -1148,17 +1419,27 @@ def main() -> None:
             ignored_files: list[str] = []
             patched_u = apply_symbol_patches(resp1, allowed_prefixes=allowed_code_prefixes)
             written_u = extract_and_write_files(resp1, allowed_prefixes=allowed_code_prefixes, ignored_out=ignored_files)
-            if not patched_u and not written_u:
+            touched_files = patched_u + written_u
+            if not touched_files:
                 ignored_note = f" Ignored disallowed target(s): {', '.join(ignored_files)}." if ignored_files else ""
                 err_msg = (
                     f"Coder emitted no valid patch/file blocks for allowed targets ({', '.join(allowed_code_prefixes)}).{ignored_note}"
                 )
                 print(f"  {C.YELLOW}⚠ {err_msg} Skipping test pass.{C.RESET}", flush=True)
+                _record_attempt_event(
+                    uid,
+                    attempt_num=attempt,
+                    stage="coder_output",
+                    status="no_valid_blocks",
+                    raw_diagnostic=err_msg,
+                    files_modified=[],
+                )
                 update_unit_in_arch(uid, {"last_error": err_msg, "attempts": str(attempt)})
                 continue
 
+            _record_attempt_event(uid, attempt_num=attempt, status="patched", files_modified=touched_files)
+
             # Pass 2: Isolated pytest suite (skip on needs_split or when fault is isolated to units/ or lib/)
-            impl_localized = bool((u_loc and u_loc.get("localized")) or lib_locs)
             skip_test_pass = bool(t_files) and (
                 status_now == "needs_split"
                 or (status_now == "qa_rejected" and not (t_loc and t_loc.get("localized")))
@@ -1202,7 +1483,8 @@ def main() -> None:
                     test_emit_instr = f"Emit ONLY ```file:tests/test_{uid}.py``` (<= {max_file_lines} lines)."
 
                 pass2_prompt = (
-                    f"## TASK: {'PATCH' if use_surgical_test else 'WRITE'} UNIT TESTS `tests/test_{uid}.py` (PASS 2/2 — TESTS)\n"
+                    f"## TASK: {'PATCH' if use_surgical_test else 'WRITE'} UNIT TESTS `tests/test_{uid}.py` "
+                    f"(ATTEMPT {attempt}/{max_unit_retries} — PASS 2/2 TESTS)\n"
                     "Ensure `pytest` coverage of schema types, `lib/` components (if used), edge cases (zeros, nulls, empty frames), "
                     "and—if `temporal_mode: causal`—the mandatory shifted-future invariance test.\n"
                     f"IMPORTANT: Load `units/{uid}.py` dynamically via `importlib.util.spec_from_file_location`.\n"

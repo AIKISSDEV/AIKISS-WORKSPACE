@@ -1,5 +1,5 @@
 ---
-title: alphabox
+title: AIKISS: WORKSPACE
 emoji: 📦
 colorFrom: gray
 colorTo: blue
@@ -19,13 +19,13 @@ tags:
 pinned: false
 ---
 
-# alphabox by Milan Kazarka
+# AIKISS: WORKSPACE by Milan Kazarka
 
 **Turn plain-English goals and raw data into tested, reusable Python pipelines.**  
 Author: **Milan Kazarka** ([LinkedIn](https://www.linkedin.com/in/milankazarka/) | `milan.kazarka.office@gmail.com`)  
 Architecture: [AIKISS](https://aikiss.dev) — *Artificial Intelligence Keep It Small and Simple*
 
-`alphabox` decomposes plain-English goals and datasets into isolated, single-purpose Python scripts (`units/`, `lib/`), generates paired `pytest` suites (`tests/`), verifies outputs against `PLAYBOOK.md` and `PRIMER.md`, and archives working modules into a searchable `vault/` for reuse across runs.
+`AIKISS: WORKSPACE` decomposes plain-English goals and datasets into isolated, single-purpose Python scripts (`units/`, `lib/`), generates paired `pytest` suites (`tests/`), verifies outputs against `PLAYBOOK.md` and `PRIMER.md`, and archives working modules into a searchable `vault/` for reuse across runs.
 
 ### Quick Start
 1. **Connect an LLM Provider (`Terminal` tab):** Select a provider (`1`–`7` for Gemini, OpenAI, Anthropic, OpenRouter, Ollama, Hybrid, or vLLM / `llama.cpp`) and enter your API key directly in the interactive CLI prompt. Credentials stay inside your session's ephemeral `.env` and are excluded from `.zip` exports.

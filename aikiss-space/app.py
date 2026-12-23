@@ -75,7 +75,7 @@ _DEFAULT_HOWTO_FALLBACK = (
 )
 
 _ANSI_RE = re.compile(r"\x1b(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])")
-_PROMPT_TAIL_RE = re.compile(r"(?:alphabox>|]:|>|:)\s*$")
+_PROMPT_TAIL_RE = re.compile(r"(?:AIKISS:\s*WORKSPACE>|]:|>|:)\s*$")
 _MAX_BUFFER_CHARS = 160_000
 
 _SUBPROCESS_GUARD_CODE = """
@@ -92,7 +92,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
 
 TERMINAL_STYLE_HTML = """
 <style>
-#alphabox-terminal {
+#aikiss-terminal {
     margin-bottom: 0 !important;
     padding: 0 !important;
     border: 1px solid #2b3445 !important;
@@ -101,7 +101,7 @@ TERMINAL_STYLE_HTML = """
     background: #0b0f17 !important;
     overflow: hidden !important;
 }
-#alphabox-terminal .cm-editor {
+#aikiss-terminal .cm-editor {
     height: 440px !important;
     max-height: 440px !important;
     min-height: 440px !important;
@@ -110,7 +110,7 @@ TERMINAL_STYLE_HTML = """
     border: none !important;
     outline: none !important;
 }
-#alphabox-terminal .cm-scroller {
+#aikiss-terminal .cm-scroller {
     height: 440px !important;
     max-height: 440px !important;
     overflow-y: auto !important;
@@ -119,19 +119,19 @@ TERMINAL_STYLE_HTML = """
     font-size: 13px !important;
     line-height: 1.45 !important;
 }
-#alphabox-terminal .cm-gutters {
+#aikiss-terminal .cm-gutters {
     background: #0b0f17 !important;
     color: #64748b !important;
     border-right: 1px solid #1e293b !important;
     user-select: none !important;
 }
-#alphabox-terminal .cm-content {
+#aikiss-terminal .cm-content {
     padding: 10px 0 !important;
 }
-#alphabox-terminal .cm-line {
+#aikiss-terminal .cm-line {
     padding: 0 12px !important;
 }
-#alphabox-prompt-row {
+#aikiss-prompt-row {
     margin-top: 0 !important;
     padding: 6px 8px !important;
     background: #111827 !important;
@@ -140,13 +140,13 @@ TERMINAL_STYLE_HTML = """
     align-items: center !important;
     gap: 8px !important;
 }
-#alphabox-cmd-input {
+#aikiss-cmd-input {
     padding: 0 !important;
     border: none !important;
     background: transparent !important;
 }
-#alphabox-cmd-input textarea,
-#alphabox-cmd-input input {
+#aikiss-cmd-input textarea,
+#aikiss-cmd-input input {
     background: #0b0f17 !important;
     color: #f8fafc !important;
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace !important;
@@ -155,7 +155,7 @@ TERMINAL_STYLE_HTML = """
     border-radius: 6px !important;
     padding: 8px 10px !important;
 }
-#alphabox-howto-box {
+#aikiss-howto-box {
     margin-top: 12px !important;
     border: 1px solid #2b3445 !important;
     border-radius: 8px !important;
@@ -165,13 +165,13 @@ TERMINAL_STYLE_HTML = """
 
 TERMINAL_AUTOSCROLL_JS = """
 () => {
-    if (window.__alphaboxTermInit) return;
-    window.__alphaboxTermInit = true;
+    if (window.__aikissTermInit) return;
+    window.__aikissTermInit = true;
     let lastScrollHeight = -1;
     let userScrolledUp = false;
 
     const attach = () => {
-        const scroller = document.querySelector('#alphabox-terminal .cm-scroller, #alphabox-terminal textarea');
+        const scroller = document.querySelector('#aikiss-terminal .cm-scroller, #aikiss-terminal textarea');
         if (!scroller) return;
 
         if (!scroller.__abBound) {
@@ -182,7 +182,7 @@ TERMINAL_AUTOSCROLL_JS = """
             });
         }
 
-        const cmdEl = document.querySelector('#alphabox-cmd-input textarea, #alphabox-cmd-input input');
+        const cmdEl = document.querySelector('#aikiss-cmd-input textarea, #aikiss-cmd-input input');
         if (cmdEl && !cmdEl.__abBound) {
             cmdEl.__abBound = true;
             cmdEl.addEventListener('keydown', (e) => {
@@ -192,7 +192,7 @@ TERMINAL_AUTOSCROLL_JS = """
             });
         }
 
-        const sendBtn = document.querySelector('#alphabox-send-btn');
+        const sendBtn = document.querySelector('#aikiss-send-btn');
         if (sendBtn && !sendBtn.__abBound) {
             sendBtn.__abBound = true;
             sendBtn.addEventListener('click', () => {
@@ -298,7 +298,7 @@ def _get_or_create_sandbox(session_id: str | None) -> tuple[str, Path]:
         return sid, SESSIONS[sid]
 
     new_id = sid or uuid.uuid4().hex[:12]
-    run_dir = Path(tempfile.gettempdir()) / f"alphabox_web_{new_id}"
+    run_dir = Path(tempfile.gettempdir()) / f"aikiss_web_{new_id}"
     if run_dir.exists():
         shutil.rmtree(run_dir, ignore_errors=True)
 
@@ -310,7 +310,7 @@ def _get_or_create_sandbox(session_id: str | None) -> tuple[str, Path]:
         if src.is_file():
             shutil.copy2(src, run_dir / fname)
 
-    for pkg_name in ("alphabox", "vault"):
+    for pkg_name in ("vault",):
         pkg_src = REPO_ROOT / pkg_name
         if pkg_src.is_dir():
             shutil.copytree(
@@ -401,7 +401,7 @@ def _build_session_env(run_dir: Path) -> dict[str, str]:
         "PYTHONUNBUFFERED": "1",
         "PIP_KEYRING_PROVIDER": "disabled",
         "PIP_DISABLE_PIP_VERSION_CHECK": "1",
-        "ALPHABOX_HEADLESS": "1",
+        "AIKISS_HEADLESS": "1",
     }
     env_file = run_dir / ".env"
     if env_file.is_file():
@@ -462,7 +462,7 @@ def _spawn_cli_pty(sid: str, run_dir: Path, force_restart: bool = False) -> _Pty
 
 def _export_zip(session_id: str | None) -> str | None:
     sid, run_dir = _get_or_create_sandbox(session_id)
-    zip_path = Path(tempfile.gettempdir()) / f"alphabox_bundle_{sid}.zip"
+    zip_path = Path(tempfile.gettempdir()) / f"aikiss_bundle_{sid}.zip"
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for rel_path in _list_workspace_files(run_dir):
             full_path = run_dir / rel_path
@@ -695,12 +695,12 @@ def on_reset_session(sid):
     )
 
 
-with gr.Blocks(title="alphabox by Milan Kazarka") as demo:
+with gr.Blocks(title="AIKISS: WORKSPACE by Milan Kazarka") as demo:
     session_state = gr.State("")
     gr.HTML(TERMINAL_STYLE_HTML)
 
     gr.Markdown(
-        "# alphabox by Milan Kazarka\n"
+        "# AIKISS: WORKSPACE by Milan Kazarka\n"
         "**Turn plain-English goals and raw data into tested, reusable Python pipelines.**  \n"
         "Author: **Milan Kazarka** ([LinkedIn](https://www.linkedin.com/in/milankazarka/) | "
         "`milan.kazarka.office@gmail.com`) · "
@@ -710,7 +710,7 @@ with gr.Blocks(title="alphabox by Milan Kazarka") as demo:
     )
 
     with gr.Row():
-        status_md = gr.Markdown("Starting alphabox CLI...")
+        status_md = gr.Markdown("Starting AIKISS: WORKSPACE CLI...")
         reset_btn = gr.Button("New Sandbox", variant="secondary", size="sm")
         restart_cli_btn = gr.Button("Restart CLI", variant="secondary", size="sm")
         download_btn = gr.DownloadButton("Download Workspace (.zip)", variant="primary", size="sm")
@@ -719,24 +719,24 @@ with gr.Blocks(title="alphabox by Milan Kazarka") as demo:
     with gr.Tabs():
         with gr.Tab("Terminal"):
             console_out = gr.Code(
-                elem_id="alphabox-terminal",
+                elem_id="aikiss-terminal",
                 show_label=False,
                 language=None,
                 lines=22,
                 interactive=False,
             )
-            with gr.Row(elem_id="alphabox-prompt-row"):
+            with gr.Row(elem_id="aikiss-prompt-row"):
                 cmd_box = gr.Textbox(
-                    elem_id="alphabox-cmd-input",
+                    elem_id="aikiss-cmd-input",
                     show_label=False,
-                    placeholder="alphabox> Enter a command (request ..., continue ..., status, model, key, vault, lint) or reply (1-7, y, s, n)...",
+                    placeholder="AIKISS: WORKSPACE> Enter a command (request ..., continue ..., status, model, key, vault, lint) or reply (1-7, y, s, n)...",
                     scale=7,
                     lines=1,
                 )
-                run_cmd_btn = gr.Button("Send", elem_id="alphabox-send-btn", variant="primary", scale=1)
+                run_cmd_btn = gr.Button("Send", elem_id="aikiss-send-btn", variant="primary", scale=1)
                 interrupt_btn = gr.Button("Ctrl+C", variant="secondary", scale=1)
 
-            with gr.Accordion("How-To Guide (HOWTO.md)", open=True, elem_id="alphabox-howto-box"):
+            with gr.Accordion("How-To Guide (HOWTO.md)", open=True, elem_id="aikiss-howto-box"):
                 howto_md = gr.Markdown(_load_howto_text())
 
         with gr.Tab("Brief & Data"):

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Split-pane curses TUI for alphabox: CLI (left) | Dir-grouped files + Inspector (right)."""
+"""Split-pane curses TUI for AIKISS: WORKSPACE: CLI (left) | Dir-grouped files + Inspector (right)."""
 from __future__ import annotations
 
 import curses
@@ -47,7 +47,7 @@ RECOGNIZED_FILENAMES = {"Makefile", "Dockerfile", "README", "LICENSE"}
 # Matches CSI sequences: SGR (...m) vs other CSI (...other)
 _CSI_RE = re.compile(r"\x1b\[([0-9;]*)([A-Za-z])")
 _OSC_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_STANDALONE_PROMPT_RE = re.compile(r"^\s*alphabox>\s*$")
+_STANDALONE_PROMPT_RE = re.compile(r"^\s*AIKISS:\s*WORKSPACE>\s*$")
 
 # Pane background color pairs
 PAIR_BG_CLI = 1
@@ -210,7 +210,7 @@ def _strip_ansi(text: str) -> str:
 
 
 def _filter_pty_lines(raw_lines: list[str]) -> list[str]:
-    """Filters out standalone 'alphabox>' prompts from PTY output while preserving command lines & outputs."""
+    """Filters out standalone 'AIKISS: WORKSPACE>' prompts from PTY output while preserving command lines & outputs."""
     filtered: list[str] = []
     n = len(raw_lines)
     for idx, ln in enumerate(raw_lines):
@@ -219,7 +219,7 @@ def _filter_pty_lines(raw_lines: list[str]) -> list[str]:
             if idx == n - 1:
                 continue
             next_plain = _strip_ansi(raw_lines[idx + 1]).strip()
-            if not next_plain or _STANDALONE_PROMPT_RE.match(next_plain) or next_plain.startswith("alphabox>"):
+            if not next_plain or _STANDALONE_PROMPT_RE.match(next_plain) or next_plain.startswith("AIKISS: WORKSPACE>"):
                 continue
         filtered.append(ln)
     return filtered
@@ -567,7 +567,7 @@ def run_tui(stdscr: curses.window) -> None:
             prompt_y = h - 3
             input_y = h - 2
             _safe_addstr(left_win, prompt_y, 1, "─" * cli_inner_w, cli_bg | curses.A_DIM)
-            prompt_prefix = "alphabox> " if active_pane == "cli" else "cli> "
+            prompt_prefix = "AIKISS: WORKSPACE> " if active_pane == "cli" else "cli> "
             prefix_attr = (
                 (curses.color_pair(PAIR_CLI_INPUT) if curses.has_colors() else 0) | curses.A_BOLD
                 if active_pane == "cli"

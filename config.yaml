@@ -1,16 +1,88 @@
-# alphabox by Milan Kazarka
-# Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
-# Architecture: AIKISS (https://aikiss.dev)
-
+providers:
+  gemini:
+    label: Gemini Cloud
+    dialect: gemini
+    base_url: https://generativelanguage.googleapis.com/v1beta
+    base_url_env: GEMINI_BASE_URL
+    api_key_env: GEMINI_API_KEY
+    api_key_required: true
+    default_model: gemini-4-hydrogen
+    architect_model: gemini-4-hydrogen
+    coder_model: gemini-4-hydrogen
+    fallback_models:
+    - gemini-4-hydrogen
+    - gemini-3.5-flash-lite
+    - gemini-3.8-flash
+    options:
+      max_output_tokens: 32768
+  openai:
+    label: OpenAI
+    dialect: openai_compat
+    base_url: https://api.openai.com/v1
+    base_url_env: OPENAI_BASE_URL
+    api_key_env: OPENAI_API_KEY
+    api_key_required: true
+    default_model: gpt-6.1-sol
+    architect_model: gpt-6.1-sol
+    coder_model: gpt-6.1-sol
+    options:
+      max_tokens: 32768
+  anthropic:
+    label: Anthropic Claude
+    dialect: anthropic
+    base_url: https://api.anthropic.com/v1
+    base_url_env: ANTHROPIC_BASE_URL
+    api_key_env: ANTHROPIC_API_KEY
+    api_key_required: true
+    default_model: claude-sonnet-5-5
+    architect_model: claude-sonnet-5-5
+    coder_model: claude-sonnet-5-5
+    options:
+      max_tokens: 8192
+      anthropic_version: '2023-06-01'
+      thinking_budget_tokens: 4096
+  openrouter:
+    label: OpenRouter
+    dialect: openai_compat
+    base_url: https://openrouter.ai/api/v1
+    base_url_env: OPENROUTER_BASE_URL
+    api_key_env: OPENROUTER_API_KEY
+    api_key_required: true
+    default_model: openai/gpt-6.1-sol
+    architect_model: openai/gpt-6.1-sol
+    coder_model: openai/gpt-6.1-sol
+    options:
+      max_tokens: 8192
+  ollama:
+    label: Local Ollama (offline)
+    dialect: ollama
+    base_url: http://localhost:11434
+    base_url_env: OLLAMA_HOST
+    api_key_required: false
+    default_model: qwen2.5-coder:7b
+    architect_model: qwen2.5-coder:7b
+    coder_model: qwen2.5-coder:7b
+    options:
+      temperature: 0.1
+      num_ctx: 16384
+  llamacpp:
+    label: Local vLLM / llama.cpp server
+    dialect: openai_compat
+    base_url: http://localhost:8080/v1
+    base_url_env: OPENAI_BASE_URL
+    api_key_env: OPENAI_API_KEY
+    api_key_required: false
+    default_model: local-model
+    architect_model: local-model
+    coder_model: local-model
+    options:
+      temperature: 0.1
+      max_tokens: 8192
 roles:
   default:
     provider: gemini
     model: gemini-4-hydrogen
-    thinking: high
-  anna:
-    provider: gemini
-    model: gemini-4-hydrogen
-    thinking: high
+    thinking: medium
   librarian:
     provider: gemini
     model: gemini-4-hydrogen
@@ -18,11 +90,19 @@ roles:
   po:
     provider: gemini
     model: gemini-4-hydrogen
-    thinking: low
+    thinking: medium
   coder:
     provider: gemini
     model: gemini-4-hydrogen
-    thinking: low
+    thinking: medium
+    escalate_to:
+      provider: gemini
+      model: gemini-4-hydrogen
+      thinking: high
+  anna:
+    provider: gemini
+    model: gemini-4-hydrogen
+    thinking: high
   qa:
     provider: gemini
     model: gemini-4-hydrogen
@@ -31,21 +111,31 @@ roles:
     provider: gemini
     model: gemini-4-hydrogen
     thinking: high
-
 escalation_target:
   provider: gemini
   model: gemini-4-hydrogen
-  thinking: medium
-
+  thinking: high
+hybrid_defaults:
+  architect_provider: gemini
+  architect_model: gemini-4-hydrogen
+  architect_thinking: high
+  coder_provider: ollama
+  coder_model: qwen2.5-coder:7b
+  coder_thinking: low
+  escalation_provider: gemini
+  escalation_model: gemini-4-hydrogen
+  escalation_thinking: high
+local_fallback:
+  provider: ollama
+  model: qwen2.5-coder:7b
+  thinking: low
 execution:
   max_iterations: 25
   max_unit_retries: 7
   auto_escalate_attempt: 4
   max_file_lines: 300
-  max_file_lines_grace: 35
   max_class_lines: 250
   surgical_patch_mode: true
-
 vault:
   enabled: true
   dir: vault

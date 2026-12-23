@@ -14,7 +14,7 @@
 }
 </aikiss>
 """
-# alphabox by Milan Kazarka
+# AIKISS: WORKSPACE by Milan Kazarka
 # Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
 # Architecture: AIKISS (https://aikiss.dev)
 from __future__ import annotations
@@ -36,9 +36,9 @@ except ImportError:  # pragma: no cover
 ROOT = Path(__file__).resolve().parent
 DEFAULT_VAULT_DIR = ROOT / "vault"
 
-DEFAULT_TREE_HEADER = """# alphabox Vault Capability Tree
+DEFAULT_TREE_HEADER = """# AIKISS: WORKSPACE Vault Capability Tree
 
-> Auto-maintained capability map of verified units, `lib/` modules, classes, and tests across completed `alphabox` runs.
+> Auto-maintained capability map of verified units, `lib/` modules, classes, and tests across completed `AIKISS: WORKSPACE` runs.
 > Use `python3 vault_tool.py inspect <bundle>/<unit_or_lib>` to view full function/class signatures, line budgets, and schemas.
 
 ## data_ingestion/
@@ -858,7 +858,7 @@ def inspect_target(vault_dir: Path, target: str, include_code: bool = False) -> 
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="alphabox Vault Packager, Spec Generator & Search CLI")
+    parser = argparse.ArgumentParser(description="AIKISS: WORKSPACE Vault Packager, Spec Generator & Search CLI")
     parser.add_argument("--vault-dir", default=str(DEFAULT_VAULT_DIR), help="Path to vault directory")
     sub = parser.add_subparsers(dest="command", required=True)
 

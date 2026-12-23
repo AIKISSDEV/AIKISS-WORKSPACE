@@ -1,165 +1,165 @@
+#!/usr/bin/env python3
 """
-unit_id: llm
-purpose: Endpoint-agnostic role router & telemetry wrapper delegating all model transport to api.py.
-temporal_mode: full_sample
-input_schema:
-  - role: str
-  - system_prompt: str
-  - user_prompt: str
-  - attempt: int
-output_schema:
-  - response_text: str
+<aikiss>
+{
+  "unit_id": "llm",
+  "purpose": "Config-driven role-to-provider router (AgentRouter) handling preflight health checks, escalation, local fallback, and usage telemetry.",
+  "temporal_mode": "stateful_session",
+  "inputs": {
+    "role": "Agent role identifier defined in config.yaml (e.g., anna, coder, qa, po, librarian, researcher)",
+    "prompts": ["system_prompt", "user_prompt"]
+  },
+  "outputs": {
+    "tuple": ["response_text: str", "usage: dict"]
+  }
+}
+</aikiss>
 """
+# AIKISS: WORKSPACE by Milan Kazarka
+# Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
+# Architecture: AIKISS (https://aikiss.dev)
 from __future__ import annotations
 
-import itertools
-import os
-import resource
-import sys
-import threading
-import time
-from typing import Any, Callable
-import yaml
+from pathlib import Path
+from typing import Any, Iterable
 
 import api
-
-if os.path.exists(".env"):
-    with open(".env", encoding="utf-8") as _env_f:
-        for _env_line in _env_f:
-            _line = _env_line.strip()
-            if _line and not _line.startswith("#") and "=" in _line:
-                _k, _v = _line.split("=", 1)
-                os.environ.setdefault(_k.strip(), _v.strip().strip('"').strip("'"))
-
-
-class C:
-    RESET = "\033[0m"
-    BOLD = "\033[1m"
-    DIM = "\033[2m"
-    CYAN = "\033[36m"
-    GREEN = "\033[32m"
-    YELLOW = "\033[33m"
-    RED = "\033[31m"
-    MAGENTA = "\033[35m"
-    BLUE = "\033[34m"
-
-
-def get_rss_mb() -> float:
-    rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-    return rss / (1024 * 1024) if sys.platform == "darwin" else rss / 1024
-
-
-def run_with_spinner(label: str, fn: Callable[[], Any]) -> Any:
-    stop_evt = threading.Event()
-    t0 = time.perf_counter()
-    frames = itertools.cycle(["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"])
-    is_tty = sys.stdout.isatty()
-
-    def _spin() -> None:
-        while not stop_evt.is_set():
-            elapsed = time.perf_counter() - t0
-            frame = next(frames)
-            if is_tty:
-                sys.stdout.write(f"\r  {C.CYAN}{frame}{C.RESET} {label} {C.DIM}[{elapsed:5.1f}s]{C.RESET}")
-                sys.stdout.flush()
-            stop_evt.wait(0.1)
-
-    thread = threading.Thread(target=_spin, daemon=True)
-    if is_tty:
-        thread.start()
-    else:
-        print(f"  ... {label}")
-
-    try:
-        return fn()
-    finally:
-        stop_evt.set()
-        if is_tty:
-            thread.join()
-            sys.stdout.write("\r\033[2K")
-            sys.stdout.flush()
+import config_loader
 
 
 class AgentRouter:
-    """Routes agent roles per config.yaml and auto-escalates repeated failures via api.call_model."""
+    """Routes role-based LLM/SLM calls strictly from config.yaml definitions."""
 
-    def __init__(self, config_path: str = "config.yaml"):
-        with open(config_path, "r", encoding="utf-8") as f:
-            self.cfg = yaml.safe_load(f)
+    def __init__(
+        self,
+        cfg: dict[str, Any] | None = None,
+        config_path: Path | str = config_loader.DEFAULT_CONFIG_PATH,
+    ) -> None:
+        self.config_path = Path(config_path)
+        self.cfg: dict[str, Any] = (
+            cfg if cfg is not None else config_loader.load_config(self.config_path)
+        )
+        self.usage_log: list[dict[str, Any]] = []
 
-    def preflight_check(self, fallback_to_ollama: bool = False) -> bool:
-        roles = self.cfg.get("roles", {})
-        targets: dict[str, str] = {}
-        for r_cfg in roles.values():
-            prov = r_cfg.get("provider", "gemini")
-            targets.setdefault(prov, r_cfg.get("model", ""))
+    def reload(self) -> dict[str, Any]:
+        """Reloads config.yaml and .env from disk."""
+        self.cfg = config_loader.load_config(self.config_path)
+        return self.cfg
 
-        print(f"\n  {C.BOLD}0. PRE-FLIGHT ENDPOINT CHECK{C.RESET}")
+    def resolve_role(self, role: str, attempt: int = 1) -> tuple[str, str, str, bool]:
+        """Resolves (provider, model, thinking, escalated) via config_loader."""
+        return config_loader.resolve_role_config(self.cfg, role=role, attempt=attempt)
+
+    def preflight_check(
+        self,
+        roles: Iterable[str] | None = None,
+    ) -> tuple[bool, dict[str, tuple[bool, str]]]:
+        """
+        Verifies provider credentials and endpoint reachability for active roles
+        defined in config.yaml without hardcoding provider names or URLs.
+        """
+        target_roles = list(roles) if roles is not None else list((self.cfg.get("roles") or {}).keys())
+        provider_cache: dict[tuple[str, str], tuple[bool, str]] = {}
+        results: dict[str, tuple[bool, str]] = {}
         all_ok = True
-        for prov, mod in targets.items():
-            ok, msg = api.check_provider(prov, mod)
-            if ok:
-                print(f"    {C.GREEN}✓ {prov}{C.RESET} — {msg}")
-            else:
-                print(f"    {C.RED}✗ {prov}{C.RESET} — {msg}")
+
+        for role_name in target_roles:
+            provider, model, _, _ = self.resolve_role(role_name, attempt=1)
+            cache_key = (provider, model)
+            if cache_key not in provider_cache:
+                ok, note = api.check_provider(provider, model, self.cfg)
+                provider_cache[cache_key] = (ok, f"{provider}/{model}: {note}")
+            role_ok, detail = provider_cache[cache_key]
+            results[role_name] = (role_ok, detail)
+            if not role_ok:
                 all_ok = False
 
-        if all_ok:
-            return True
+        return all_ok, results
 
-        if fallback_to_ollama:
-            ok, msg = api.check_provider("ollama")
-            if ok:
-                print(f"    {C.YELLOW}↳ Switching all roles to local Ollama ({msg}) for this run.{C.RESET}")
-                for role_cfg in self.cfg.get("roles", {}).values():
-                    role_cfg["provider"] = "ollama"
-                    role_cfg["model"] = "qwen2.5-coder:7b"
-                    role_cfg["thinking"] = "low"
-                return True
-        return False
+    def ask(
+        self,
+        role: str,
+        system_prompt: str,
+        user_prompt: str,
+        attempt: int = 1,
+        timeout_s: int = 180,
+        allow_local_fallback: bool = True,
+    ) -> tuple[str, dict[str, Any]]:
+        """Executes a prompt for a role using config.yaml routing and optional local_fallback."""
+        provider, model, thinking, escalated = self.resolve_role(role, attempt=attempt)
+        try:
+            text, usage = api.call_model(
+                provider=provider,
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                thinking=thinking,
+                timeout_s=timeout_s,
+                cfg=self.cfg,
+            )
+            enriched = self._record_usage(
+                role=role,
+                provider=provider,
+                escalated=escalated,
+                fallback_used=False,
+                usage=usage,
+            )
+            return text, enriched
+        except Exception as primary_err:
+            if not allow_local_fallback:
+                raise
+            fb = config_loader.get_local_fallback(self.cfg)
+            if not fb or (fb["provider"], fb["model"]) == (provider, model):
+                raise
+            text, usage = api.call_model(
+                provider=fb["provider"],
+                model=fb["model"],
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                thinking=fb["thinking"],
+                timeout_s=timeout_s,
+                cfg=self.cfg,
+            )
+            enriched = self._record_usage(
+                role=role,
+                provider=fb["provider"],
+                escalated=escalated,
+                fallback_used=True,
+                usage=usage,
+                fallback_reason=str(primary_err).splitlines()[0][:120],
+            )
+            return text, enriched
 
-    def ask(self, role: str, system_prompt: str, user_prompt: str, attempt: int = 1, task_desc: str = "") -> str:
-        role_cfg = self.cfg["roles"].get(role, self.cfg["roles"]["default"])
-        escalate_at = self.cfg.get("execution", {}).get("auto_escalate_attempt", 3)
+    def _record_usage(
+        self,
+        role: str,
+        provider: str,
+        escalated: bool,
+        fallback_used: bool,
+        usage: dict[str, Any],
+        fallback_reason: str = "",
+    ) -> dict[str, Any]:
+        entry = {
+            "role": role,
+            "provider": provider,
+            "model_used": usage.get("model_used", ""),
+            "in_tokens": int(usage.get("in_tokens", 0)),
+            "out_tokens": int(usage.get("out_tokens", 0)),
+            "think_tokens": int(usage.get("think_tokens", 0)),
+            "escalated": escalated,
+            "fallback_used": fallback_used,
+            "extra": usage.get("extra", ""),
+        }
+        if fallback_reason:
+            entry["fallback_reason"] = fallback_reason
+        self.usage_log.append(entry)
+        return entry
 
-        escalated = False
-        if attempt >= escalate_at and self.cfg.get("escalation_target"):
-            esc = self.cfg["escalation_target"]
-            if (esc.get("provider"), esc.get("model")) != (role_cfg.get("provider"), role_cfg.get("model")):
-                role_cfg = esc
-                escalated = True
-
-        provider = role_cfg.get("provider", "gemini")
-        model = role_cfg["model"]
-        thinking = role_cfg.get("thinking", "high")
-        prompt_chars = len(system_prompt) + len(user_prompt)
-
-        esc_tag = f" {C.YELLOW}[ESCALATED]{C.RESET}" if escalated else ""
-        desc_part = f" — {task_desc}" if task_desc else ""
-        print(
-            f"\n  {C.BOLD}{C.BLUE}▶ [{role.upper()}]{C.RESET}{esc_tag}{desc_part}\n"
-            f"    {C.DIM}model={provider}:{model} | attempt={attempt} | prompt={prompt_chars:,} chars{C.RESET}"
-        )
-
-        t0 = time.perf_counter()
-        out, usage = run_with_spinner(
-            f"[{role.upper()}] generating response...",
-            lambda: api.call_model(provider, model, system_prompt, user_prompt, thinking=thinking),
-        )
-        dt = time.perf_counter() - t0
-
-        used = usage.get("model_used", model)
-        in_tok = usage.get("in_tokens", 0)
-        out_tok = usage.get("out_tokens", 0)
-        thk_tok = usage.get("think_tokens", 0)
-        extra = f", {usage['extra']}" if usage.get("extra") else ""
-        thk_part = f", think={thk_tok}" if thk_tok else ""
-        stats = f"via {used} | in={in_tok}, out={out_tok}{thk_part} tok{extra}, RSS={get_rss_mb():.0f}MB"
-
-        preview = out.replace("\n", " ")[:110]
-        print(
-            f"  {C.GREEN}✓ [{role.upper()}]{C.RESET} completed in {C.BOLD}{dt:.1f}s{C.RESET}"
-            f"{C.DIM} | {stats} | out={len(out):,} chars{C.RESET}\n"
-            f"    {C.DIM}preview: {preview}...{C.RESET}"
-        )
-        return out
+    def usage_summary(self) -> dict[str, int]:
+        """Returns aggregate token and call counts across the current session."""
+        return {
+            "calls": len(self.usage_log),
+            "in_tokens": sum(e["in_tokens"] for e in self.usage_log),
+            "out_tokens": sum(e["out_tokens"] for e in self.usage_log),
+            "think_tokens": sum(e["think_tokens"] for e in self.usage_log),
+        }

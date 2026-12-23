@@ -1,6 +1,6 @@
-# How to Use `alphabox`
+# How to Use `AIKISS: WORKSPACE`
 
-`alphabox` turns plain-English goals and datasets into tested, modular Python pipelines (`units/`, `lib/`, `tests/`), packages final reports in `handoff/`, and archives verified code into `vault/` for reuse.
+`AIKISS: WORKSPACE` turns plain-English goals and datasets into tested, modular Python pipelines (`units/`, `lib/`, `tests/`), packages final reports in `handoff/`, and archives verified code into `vault/` for reuse.
 
 ---
 
@@ -18,7 +18,7 @@ Open the **Brief & Data** tab to upload `CSV`, `Parquet`, `SQLite` (`.db`), or `
 ---
 
 ### 3. Build, Extend, or Experiment
-Run commands in the `alphabox>` prompt above:
+Run commands in the `AIKISS: WORKSPACE>` prompt above:
 
 | Command | What it does |
 | :--- | :--- |

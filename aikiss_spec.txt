@@ -1,5 +1,5 @@
 ================================================================================
-PROJECT SPECIFICATION: alphabox (by Milan Kazarka)
+PROJECT SPECIFICATION: AIKISS: WORKSPACE (by Milan Kazarka)
 Tagline: Autonomous AIKISS Multi-Agent Pipeline & Reusable Code Vault Runtime
 Author: Milan Kazarka (milan.kazarka.office@gmail.com | linkedin.com/in/milankazarka)
 Architecture: AIKISS — Artificial Intelligence Keep It Small and Simple (https://aikiss.dev)
@@ -7,7 +7,7 @@ Architecture: AIKISS — Artificial Intelligence Keep It Small and Simple (https
 
 1. VISION & POSITIONING
 -----------------------
-alphabox is an open-source, file-driven multi-agent software engineering and 
+AIKISS: WORKSPACE is an open-source, file-driven multi-agent software engineering and 
 quantitative research runtime. It transforms plain-text problem briefs into 
 tested, self-contained, auditable pipelines—and automatically indexes verified 
 units, classes, and tests into a searchable local Code Vault (`vault/`) for 
@@ -24,13 +24,13 @@ Core Philosophy:
   from scratch, an AST-driven indexer (`vault_tool.py`) packages verified units 
   and tests into immutable bundles (`vault/bundles/`), generates `SPEC.md` 
   contracts, and maintains a Librarian-curated domain tree (`vault/TREE.md`).
-- Fractal Box Design: Every alphabox consumes a `./brief/` directory as input 
+- Fractal Box Design: Every AIKISS: WORKSPACE instance consumes a `./brief/` directory as input 
   and emits verified deliverables into `./handoff/`, allowing specialized boxes 
   to be chained together (`Box A/handoff/*` -> `Box B/brief/`).
 
 2. DIRECTORY STRUCTURE
 ----------------------
-alphabox/
+aikiss-workspace/
 ├── cli.py              # Interactive control plane, model router & vault browser
 ├── loop.py             # Sequential blackboard execution engine + pytest runner
 ├── api.py              # Multi-provider LLM client with retry/backoff & routing

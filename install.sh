@@ -55,11 +55,19 @@ if [ ! -f ".env" ] && [ -f ".env.example" ]; then
   echo "→ Created .env from .env.example"
 fi
 
-cat <<'EOF' > "$ROOT_DIR/alphabox"
+cat <<'EOF' > "$ROOT_DIR/aw"
 #!/usr/bin/env bash
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+if [ "${1:-}" = "mcp" ]; then
+  shift
+  exec "$ROOT_DIR/.venv/bin/python3" "$ROOT_DIR/mcp_server.py" "$@"
+fi
+if [ "${1:-}" = "mcp-http" ]; then
+  shift
+  exec "$ROOT_DIR/.venv/bin/python3" "$ROOT_DIR/mcp_http.py" "$@"
+fi
 exec "$ROOT_DIR/.venv/bin/python3" "$ROOT_DIR/cli.py" "$@"
 EOF
-chmod +x "$ROOT_DIR/alphabox"
+chmod +x "$ROOT_DIR/aw"
 
-echo "✓ Done. Launch anytime with: ./alphabox"
+echo "✓ Done. Launch anytime with: ./aw"

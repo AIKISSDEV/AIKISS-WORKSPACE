@@ -1,29 +1,45 @@
+#!/usr/bin/env python3
 """
-unit_id: api
-purpose: Swappable LLM/SLM transport adapter. Edit this file to add or customize any cloud API or local inference server.
-temporal_mode: full_sample
-input_schema:
-  - call_params: [provider, model, system_prompt, user_prompt, thinking, timeout_s]
-output_schema:
-  - tuple: [response_text: str, usage: dict]
+<aikiss>
+{
+  "unit_id": "api",
+  "purpose": "Dialect-driven, model- and endpoint-agnostic LLM/SLM transport adapter reading all URLs, credentials, fallback chains, and options from config.yaml.",
+  "temporal_mode": "stateless",
+  "inputs": {
+    "call_params": ["provider", "model", "system_prompt", "user_prompt", "thinking", "timeout_s", "cfg"]
+  },
+  "outputs": {
+    "tuple": ["response_text: str", "usage: dict"]
+  }
+}
+</aikiss>
 """
+# AIKISS: WORKSPACE by Milan Kazarka
+# Author: Milan Kazarka (https://www.linkedin.com/in/milankazarka/ | milan.kazarka.office@gmail.com)
+# Architecture: AIKISS (https://aikiss.dev)
 from __future__ import annotations
 
 import json
-import os
 import sys
 import time
 import urllib.error
 import urllib.request
+from typing import Any
 
-GEMINI_FALLBACK_CHAIN = [
-    "gemini-4-hydrogen",
-    "gemini-3.5-flash-lite",
-    "gemini-3.8-flash",
-]
+import config_loader
 
 
-def _post_json(url: str, payload: dict, headers: dict[str, str], timeout_s: int) -> dict:
+def _active_cfg(cfg: dict[str, Any] | None) -> dict[str, Any]:
+    return cfg if cfg is not None else config_loader.load_config()
+
+
+def _strip_provider_prefix(provider: str, model: str) -> str:
+    p = provider.strip().lower()
+    raw = model.strip()
+    return raw[len(p) + 1 :] if raw.lower().startswith(f"{p}/") else raw
+
+
+def _post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout_s: int) -> dict[str, Any]:
     req = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -34,7 +50,7 @@ def _post_json(url: str, payload: dict, headers: dict[str, str], timeout_s: int)
         return json.loads(resp.read().decode("utf-8"))
 
 
-def _get_json(url: str, headers: dict[str, str] | None = None, timeout_s: int = 8) -> dict:
+def _get_json(url: str, headers: dict[str, str] | None = None, timeout_s: int = 8) -> dict[str, Any]:
     req = urllib.request.Request(url, headers=headers or {}, method="GET")
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         return json.loads(resp.read().decode("utf-8"))
@@ -47,130 +63,131 @@ def call_model(
     user_prompt: str,
     thinking: str = "high",
     timeout_s: int = 180,
-) -> tuple[str, dict]:
+    cfg: dict[str, Any] | None = None,
+) -> tuple[str, dict[str, Any]]:
     """
-    Standardized 1-function entrypoint used by llm.py and cli.py.
-    Returns: (response_text, {"model_used": str, "in_tokens": int, "out_tokens": int, "think_tokens": int, "extra": str})
+    Standardized entrypoint used by llm.py, loop.py, and cli.py.
+    Dispatches strictly by provider dialect resolved from config.yaml.
     """
-    p = provider.strip().lower()
-    clean_model = model.split("/", 1)[-1]
+    rt = config_loader.resolve_provider_runtime(_active_cfg(cfg), provider)
+    clean_model = _strip_provider_prefix(provider, model)
+    dialect = rt["dialect"]
 
-    if p == "gemini":
-        return _call_gemini(clean_model, system_prompt, user_prompt, thinking, timeout_s)
-    if p == "ollama":
-        return _call_ollama(clean_model, system_prompt, user_prompt, timeout_s)
-    if p in {"openai", "vllm", "llamacpp", "openrouter", "openai_compat"}:
-        return _call_openai_compat(p, clean_model, system_prompt, user_prompt, timeout_s)
-    if p == "anthropic":
-        return _call_anthropic(clean_model, system_prompt, user_prompt, thinking, timeout_s)
+    if dialect == "gemini":
+        return _call_gemini(rt, clean_model, system_prompt, user_prompt, thinking, timeout_s)
+    if dialect == "ollama":
+        return _call_ollama(rt, clean_model, system_prompt, user_prompt, timeout_s)
+    if dialect == "openai_compat":
+        return _call_openai_compat(rt, clean_model, system_prompt, user_prompt, timeout_s)
+    if dialect == "anthropic":
+        return _call_anthropic(rt, clean_model, system_prompt, user_prompt, thinking, timeout_s)
 
-    raise ValueError(f"Unsupported provider '{provider}' in api.py. Add a handler in call_model().")
+    raise ValueError(f"Unsupported dialect '{dialect}' for provider '{provider}' in config.yaml.")
 
 
-def check_provider(provider: str, model: str = "") -> tuple[bool, str]:
-    """Lightweight connectivity & credential check used by cli.py and preflight checks."""
-    p = provider.strip().lower()
-    clean_model = model.split("/", 1)[-1]
+def check_provider(
+    provider: str,
+    model: str = "",
+    cfg: dict[str, Any] | None = None,
+) -> tuple[bool, str]:
+    """Lightweight connectivity & credential check driven by config.yaml provider definitions."""
+    rt = config_loader.resolve_provider_runtime(_active_cfg(cfg), provider)
+    clean_model = _strip_provider_prefix(provider, model)
+    dialect = rt["dialect"]
+    base = rt["base_url"]
+    api_key = rt["api_key"]
+    key_env = rt["api_key_env"] or provider.upper()
 
-    if p == "gemini":
-        api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        if not api_key:
-            return False, "GEMINI_API_KEY not set"
+    if rt["api_key_required"] and not api_key:
+        return False, f"{key_env} not set"
+
+    if dialect == "gemini":
         try:
-            data = _get_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}", timeout_s=8)
+            url = f"{base}/models?key={api_key}" if api_key else f"{base}/models"
+            data = _get_json(url, timeout_s=8)
             models = {m.get("name", "").removeprefix("models/") for m in data.get("models", [])}
             note = f"{clean_model} ready" if clean_model and clean_model in models else f"{len(models)} models accessible"
             return True, note
         except urllib.error.HTTPError as exc:
-            return False, "Invalid GEMINI_API_KEY (HTTP 400)" if exc.code == 400 else f"HTTP {exc.code}"
+            return False, f"Invalid {key_env} (HTTP 400)" if exc.code == 400 else f"HTTP {exc.code}"
         except Exception as exc:
             return False, str(exc)[:90]
 
-    if p == "ollama":
-        base = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+    if dialect == "ollama":
         try:
             data = _get_json(f"{base}/api/tags", timeout_s=3)
             names = [m.get("name", "") for m in data.get("models", [])]
             return True, f"{len(names)} local model(s) at {base}"
         except Exception as exc:
-            return False, f"Ollama offline at {base}: {str(exc)[:60]}"
+            return False, f"Endpoint offline at {base}: {str(exc)[:60]}"
 
-    if p in {"openai", "vllm", "llamacpp", "openrouter", "openai_compat"}:
-        default_urls = {
-            "openai": "https://api.openai.com/v1",
-            "openrouter": "https://openrouter.ai/api/v1",
-            "vllm": "http://localhost:8000/v1",
-            "llamacpp": "http://localhost:8080/v1",
-            "openai_compat": "http://localhost:8080/v1",
-        }
-        base = os.getenv("OPENAI_BASE_URL", default_urls[p]).rstrip("/")
-        api_key = os.getenv("OPENAI_API_KEY", "local-no-key").strip()
-        if p in {"openai", "openrouter"} and api_key == "local-no-key":
-            return False, "OPENAI_API_KEY not set"
+    if dialect == "openai_compat":
+        token = api_key or "local-no-key"
         try:
-            data = _get_json(f"{base}/models", headers={"Authorization": f"Bearer {api_key}"}, timeout_s=6)
+            data = _get_json(f"{base}/models", headers={"Authorization": f"Bearer {token}"}, timeout_s=6)
             count = len(data.get("data", []))
             return True, f"{count} model(s) at {base}"
         except Exception as exc:
             return False, f"Endpoint check failed ({base}): {str(exc)[:70]}"
 
-    if p == "anthropic":
-        api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-        if not api_key:
-            return False, "ANTHROPIC_API_KEY not set"
-        return True, "ANTHROPIC_API_KEY present"
+    if dialect == "anthropic":
+        return True, f"{key_env} present"
 
-    return False, f"Unknown provider '{provider}'"
+    return False, f"Unsupported dialect '{dialect}' for '{provider}'"
 
 
-def list_available_models(provider: str) -> list[str]:
-    """Discovers live models from Gemini, Ollama, or OpenAI-compatible servers for the CLI picker."""
-    p = provider.strip().lower()
+def list_available_models(provider: str, cfg: dict[str, Any] | None = None) -> list[str]:
+    """Discovers live models from the provider endpoint or returns configured fallback_models."""
+    rt = config_loader.resolve_provider_runtime(_active_cfg(cfg), provider)
+    dialect = rt["dialect"]
+    base = rt["base_url"]
+    api_key = rt["api_key"]
+    fallbacks = list(rt["fallback_models"])
+
     try:
-        if p == "gemini":
-            key = os.getenv("GEMINI_API_KEY", "").strip()
-            if not key:
-                return GEMINI_FALLBACK_CHAIN
-            data = _get_json(f"https://generativelanguage.googleapis.com/v1beta/models?key={key}", timeout_s=8)
+        if dialect == "gemini":
+            if rt["api_key_required"] and not api_key:
+                return fallbacks
+            url = f"{base}/models?key={api_key}" if api_key else f"{base}/models"
+            data = _get_json(url, timeout_s=8)
             found = [
                 m.get("name", "").removeprefix("models/")
                 for m in data.get("models", [])
                 if "generateContent" in m.get("supportedGenerationMethods", [])
             ]
-            preferred = [m for m in GEMINI_FALLBACK_CHAIN if m in found]
-            others = [m for m in found if m not in preferred and "gemini" in m]
-            return (preferred + others)[:12] or GEMINI_FALLBACK_CHAIN
+            preferred = [m for m in fallbacks if m in found]
+            others = [m for m in found if m not in preferred]
+            return (preferred + others)[:12] or fallbacks
 
-        if p == "ollama":
-            base = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+        if dialect == "ollama":
             data = _get_json(f"{base}/api/tags", timeout_s=3)
-            return [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            found = [m.get("name", "") for m in data.get("models", []) if m.get("name")]
+            return found or fallbacks
 
-        if p in {"openai", "vllm", "llamacpp", "openrouter", "openai_compat"}:
-            default_urls = {
-                "openai": "https://api.openai.com/v1",
-                "openrouter": "https://openrouter.ai/api/v1",
-                "vllm": "http://localhost:8000/v1",
-                "llamacpp": "http://localhost:8080/v1",
-                "openai_compat": "http://localhost:8080/v1",
-            }
-            base = os.getenv("OPENAI_BASE_URL", default_urls[p]).rstrip("/")
-            key = os.getenv("OPENAI_API_KEY", "local-no-key").strip()
-            data = _get_json(f"{base}/models", headers={"Authorization": f"Bearer {key}"}, timeout_s=6)
-            return [m.get("id", "") for m in data.get("data", []) if m.get("id")][:15]
+        if dialect == "openai_compat":
+            token = api_key or "local-no-key"
+            data = _get_json(f"{base}/models", headers={"Authorization": f"Bearer {token}"}, timeout_s=6)
+            found = [m.get("id", "") for m in data.get("data", []) if m.get("id")][:15]
+            return found or fallbacks
+
+        if dialect == "anthropic":
+            return fallbacks or ([rt["default_model"]] if rt["default_model"] else [])
     except Exception:
         pass
-    return []
+    return fallbacks
 
 
 def _call_gemini(
-    model: str, system_prompt: str, user_prompt: str, thinking: str, timeout_s: int
-) -> tuple[str, dict]:
-    api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("GEMINI_API_KEY is missing from environment")
+    rt: dict[str, Any], model: str, system_prompt: str, user_prompt: str, thinking: str, timeout_s: int
+) -> tuple[str, dict[str, Any]]:
+    api_key = rt["api_key"]
+    if rt["api_key_required"] and not api_key:
+        raise RuntimeError(f"{rt['api_key_env'] or 'API key'} is missing from environment")
 
-    chain = [model] + [m for m in GEMINI_FALLBACK_CHAIN if m != model]
+    chain = [model] + [m for m in rt["fallback_models"] if m != model]
+    opts = rt["options"]
+    max_out = int(opts.get("max_output_tokens", 16384))
+    base = rt["base_url"]
     level = thinking.upper() if thinking.lower() in {"low", "medium", "high", "xhigh"} else "HIGH"
     req_timeout = max(timeout_s, 240) if level in {"HIGH", "XHIGH"} else max(timeout_s, 120)
     last_err: Exception | None = None
@@ -179,10 +196,14 @@ def _call_gemini(
         if idx > 0:
             sys.stdout.write(f"\r\033[2K    ↳ fallback to {candidate} (thinking={level})\n")
             sys.stdout.flush()
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{candidate}:generateContent?key={api_key}"
+        url = (
+            f"{base}/models/{candidate}:generateContent?key={api_key}"
+            if api_key
+            else f"{base}/models/{candidate}:generateContent"
+        )
         use_thinking = True
         for attempt, backoff in enumerate((3.0, 6.0, 12.0), start=1):
-            gen_cfg: dict = {"maxOutputTokens": 16384}
+            gen_cfg: dict[str, Any] = {"maxOutputTokens": max_out}
             if use_thinking:
                 gen_cfg["thinkingConfig"] = {"thinkingLevel": level}
             payload = {
@@ -225,11 +246,13 @@ def _call_gemini(
                 sys.stdout.flush()
                 time.sleep(backoff)
 
-    raise RuntimeError(f"All Gemini endpoints failed: {last_err}") from last_err
+    raise RuntimeError(f"All endpoints for provider '{rt['name']}' failed: {last_err}") from last_err
 
 
-def _call_ollama(model: str, system_prompt: str, user_prompt: str, timeout_s: int) -> tuple[str, dict]:
-    base_url = os.getenv("OLLAMA_HOST", "http://localhost:11434").rstrip("/")
+def _call_ollama(
+    rt: dict[str, Any], model: str, system_prompt: str, user_prompt: str, timeout_s: int
+) -> tuple[str, dict[str, Any]]:
+    opts = rt["options"]
     payload = {
         "model": model,
         "messages": [
@@ -237,9 +260,12 @@ def _call_ollama(model: str, system_prompt: str, user_prompt: str, timeout_s: in
             {"role": "user", "content": user_prompt},
         ],
         "stream": False,
-        "options": {"temperature": 0.1, "num_ctx": 8192},
+        "options": {
+            "temperature": float(opts.get("temperature", 0.1)),
+            "num_ctx": int(opts.get("num_ctx", 8192)),
+        },
     }
-    data = _post_json(f"{base_url}/api/chat", payload, {}, max(timeout_s, 240))
+    data = _post_json(f"{rt['base_url']}/api/chat", payload, {}, max(timeout_s, 240))
     text = data["message"]["content"].strip()
     out_tok = data.get("eval_count", 0)
     eval_ns = data.get("eval_duration", 0)
@@ -254,29 +280,29 @@ def _call_ollama(model: str, system_prompt: str, user_prompt: str, timeout_s: in
 
 
 def _call_openai_compat(
-    provider: str, model: str, system_prompt: str, user_prompt: str, timeout_s: int
-) -> tuple[str, dict]:
-    default_urls = {
-        "openai": "https://api.openai.com/v1",
-        "openrouter": "https://openrouter.ai/api/v1",
-        "vllm": "http://localhost:8000/v1",
-        "llamacpp": "http://localhost:8080/v1",
-        "openai_compat": "http://localhost:8080/v1",
-    }
-    base_url = os.getenv("OPENAI_BASE_URL", default_urls[provider]).rstrip("/")
-    api_key = os.getenv("OPENAI_API_KEY", "local-no-key").strip()
-    payload = {
+    rt: dict[str, Any], model: str, system_prompt: str, user_prompt: str, timeout_s: int
+) -> tuple[str, dict[str, Any]]:
+    api_key = rt["api_key"]
+    if rt["api_key_required"] and not api_key:
+        raise RuntimeError(f"{rt['api_key_env'] or 'API key'} is missing from environment")
+
+    token = api_key or "local-no-key"
+    opts = rt["options"]
+    payload: dict[str, Any] = {
         "model": model,
-        "temperature": 0.15,
+        "temperature": float(opts.get("temperature", 0.15)),
         "messages": [
             {"role": "system", "content": system_prompt},
             {"role": "user", "content": user_prompt},
         ],
     }
+    if "max_tokens" in opts:
+        payload["max_tokens"] = int(opts["max_tokens"])
+
     data = _post_json(
-        f"{base_url}/chat/completions",
+        f"{rt['base_url']}/chat/completions",
         payload,
-        {"Authorization": f"Bearer {api_key}"},
+        {"Authorization": f"Bearer {token}"},
         timeout_s,
     )
     text = data["choices"][0]["message"]["content"].strip()
@@ -291,23 +317,30 @@ def _call_openai_compat(
 
 
 def _call_anthropic(
-    model: str, system_prompt: str, user_prompt: str, thinking: str, timeout_s: int
-) -> tuple[str, dict]:
-    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
-    if not api_key:
-        raise RuntimeError("ANTHROPIC_API_KEY is missing from environment")
-    payload: dict = {
+    rt: dict[str, Any], model: str, system_prompt: str, user_prompt: str, thinking: str, timeout_s: int
+) -> tuple[str, dict[str, Any]]:
+    api_key = rt["api_key"]
+    if rt["api_key_required"] and not api_key:
+        raise RuntimeError(f"{rt['api_key_env'] or 'API key'} is missing from environment")
+
+    opts = rt["options"]
+    max_tokens = int(opts.get("max_tokens", 8192))
+    api_version = str(opts.get("anthropic_version", "2023-06-01"))
+    think_budget = int(opts.get("thinking_budget_tokens", 4096))
+
+    payload: dict[str, Any] = {
         "model": model,
-        "max_tokens": 8192,
+        "max_tokens": max_tokens,
         "system": system_prompt,
         "messages": [{"role": "user", "content": user_prompt}],
     }
     if thinking.lower() in {"high", "xhigh"}:
-        payload["thinking"] = {"type": "enabled", "budget_tokens": 4096}
+        payload["thinking"] = {"type": "enabled", "budget_tokens": think_budget}
+
     data = _post_json(
-        "https://api.anthropic.com/v1/messages",
+        f"{rt['base_url']}/messages",
         payload,
-        {"x-api-key": api_key, "anthropic-version": "2023-06-01"},
+        {"x-api-key": api_key, "anthropic-version": api_version},
         timeout_s,
     )
     text = "".join(b.get("text", "") for b in data.get("content", []) if b.get("type") == "text").strip()

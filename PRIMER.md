@@ -1,4 +1,4 @@
-# PRIMER.md — alphabox AIKISS Runtime & Agent Protocol
+# PRIMER.md — AIKISS: WORKSPACE Runtime & Agent Protocol
 Author: Milan Kazarka (`milan.kazarka.office@gmail.com` | `linkedin.com/in/milankazarka`)  
 Architecture: [AIKISS](https://aikiss.dev) — *Artificial Intelligence Keep It Small and Simple*
 

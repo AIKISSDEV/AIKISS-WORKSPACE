@@ -7,9 +7,9 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-OVERLAY_DIR = ROOT / "alphabox-space"
+OVERLAY_DIR = ROOT / "aikiss-space"
 DIST_DIR = ROOT / "dist"
-STAGE_DIR = DIST_DIR / "alphabox-space"
+STAGE_DIR = DIST_DIR / "aikiss-space"
 
 CORE_FILES = (
     "api.py",
@@ -24,7 +24,7 @@ CORE_FILES = (
     "PRIMER.md",
 )
 
-CORE_DIRS = ("alphabox",)
+CORE_DIRS = ()
 
 OVERLAY_FILES = (
     "app.py",
@@ -75,7 +75,7 @@ def build_release(version: str, include_vault: bool = False) -> Path:
             ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
         )
 
-    zip_path = DIST_DIR / f"alphabox-space-{version}.zip"
+    zip_path = DIST_DIR / f"aikiss-space-{version}.zip"
     if zip_path.exists():
         zip_path.unlink()
 
@@ -103,7 +103,7 @@ def push_to_hf(repo_id: str, version: str) -> None:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Package and publish Alphabox Hugging Face Space.")
+    parser = argparse.ArgumentParser(description="Package and publish AIKISS: WORKSPACE Hugging Face Space.")
     parser.add_argument("--version", default="v0.1.4", help="Release version tag (e.g. v0.1.4)")
     parser.add_argument("--include-vault", action="store_true", help="Bundle local vault/ directory")
     parser.add_argument("--push", metavar="REPO_ID", help="Push staged folder to HF Space (e.g. milankazarka/alphabox)")
