@@ -1,8 +1,16 @@
+<div align="center">
+
+<img src="./aikiss_head_512_mid_2_02_yaw_n22.png" alt="AIKISS logo" width="160" />
+
+`&lt;aikiss&gt;`
+
 # AIKISS: WORKSPACE
 
 **A local multi-agent coding and engineering harness built on the AIKISS Software Design Pattern.**  
 Author: **Milan Kazarka** ([LinkedIn](https://www.linkedin.com/in/milankazarka/) | `milan.kazarka.office@gmail.com`)  
 Specification & Thesis: **[https://aikiss.dev](https://aikiss.dev)** — *Artificial Intelligence Keep It Small and Simple*
+
+</div>
 
 ---
 
