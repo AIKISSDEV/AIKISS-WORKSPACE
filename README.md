@@ -1,8 +1,6 @@
 <div align="center">
 
-<img src="./aikiss_head_512_mid_2_02_yaw_n22.png" alt="AIKISS logo" width="160" />
-
-`&lt;aikiss&gt;`
+<img src="./aikiss_head_512_mid_1_01_yaw_p22.png" alt="AIKISS logo" width="160" />
 
 # AIKISS: WORKSPACE
 
